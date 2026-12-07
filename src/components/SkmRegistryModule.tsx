@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Download, FileSpreadsheet, Plus, Printer, Search, Edit3, CheckCircle2, AlertCircle, Trash2 } from 'lucide-react';
+import { Download, Printer, Search, Edit3, CheckCircle2, AlertCircle, Trash2 } from 'lucide-react';
 import { SKM_PROGRAMMES_SEED } from '../data/seedDefaults';
 import { addMonthsISO, computeAge, formatRM, inferDobFromNric, inferGenderFromNric } from '../lib/formatters';
 import { canEditSkmCoordinatorFields, canEditSkmCore, canEditSkmIntakeOrContact } from '../lib/rbac';
-import { exportSkmMyspikeExcel, parseSpreadsheetFile } from '../services/excelService';
+import { exportSkmMyspikeExcel } from '../services/excelService';
 import { deleteSkmTrainee, logAuditAction, upsertSkmTrainee } from '../services/firestoreService';
 import {
   DocumentTemplateKey,
@@ -68,63 +68,6 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
       t.batchNumber.toLowerCase().includes(q)
     );
   });
-
-  const openNewModal = () => {
-    const first = programmes[0];
-    const start = '2026-08-03';
-    setIsNewRecord(true);
-    setErr('');
-    setEditing({
-      id: `skm_${Date.now()}`,
-      studentId: `2608${first.code}${Math.floor(100 + Math.random() * 899)}`,
-      myspikeId: '',
-      myspikeStatus: 'UNREGISTERED',
-      fullName: '',
-      nricOrPassport: '',
-      gender: 'MALE',
-      dob: '',
-      race: 'Melayu',
-      academicQual: 'SPM',
-      okuStatus: 'NO',
-      okuDetails: '',
-      phone: '',
-      email: '',
-      homeAddress: '',
-      programmeCode: first.code,
-      programmeName: first.name,
-      nossCode: first.nossCode,
-      tahap: first.tahap,
-      intakeYear: 2026,
-      batchNumber: '7th Batch',
-      classroomMonths: first.classroomMonths,
-      liMonths: first.liMonths,
-      dateStart: start,
-      industrialTrainingStart: addMonthsISO(start, first.classroomMonths),
-      projectedDateEnd: addMonthsISO(start, first.classroomMonths + first.liMonths),
-      deferredFinalExamDate: '',
-      hostCompany: { name: '', address: '', supervisor: '', phone: '' },
-      ptpkStatus: 'PTPK',
-      approvedPtpkAmount: first.tuitionFee,
-      trainingStatus: 'ACTIVE_GIS',
-      feeScheduleVersion: scheduleVer,
-      guardian: { name: '', nric: '', relationship: 'Father', phone: '', homePhone: '', email: '', address: '' },
-      balances: {
-        registrationFee: regFeeDefault,
-        registrationPaid: 0,
-        uniformFee: first.uniformFee,
-        uniformPaid: 0,
-        tuitionFee: first.tuitionFee,
-        tuitionPaid: 0,
-        resitRedoArrears: 0,
-        repeatArrears: 0,
-        hostelArrears: 0,
-      },
-      appeals: { academicAppeal: false, academicAppealApproved: false, financeAppeal: false, financeAppealApproved: false, financeRemarks: '' },
-      hostel: { status: 'OWN_ACCOMMODATION', deposit: 0, outstanding: 0, monthsOutstanding: 0 },
-      competencies: [],
-      createdBy: currentUser.uid,
-    });
-  };
 
   const handleNricChange = (val: string) => {
     if (!editing) return;
@@ -208,94 +151,6 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
     }
   };
 
-  const handleBulkImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setErr('');
-    setMsg('');
-    try {
-      const rows = await parseSpreadsheetFile(file);
-      let imported = 0;
-      for (const r of rows.slice(0, 50)) {
-        const sid = String(r['Student ID'] || r['studentId'] || '').trim();
-        const name = String(r['Full Name'] || r['fullName'] || '').trim();
-        const ic = String(r['NRIC / Passport'] || r['nricOrPassport'] || '').trim();
-        if (!sid || !name || !ic) continue;
-        const pCode = String(r['Programme Code'] || r['programmeCode'] || 'S1').trim();
-        const prog = programmes.find((p) => p.code === pCode) || programmes[0];
-        const start = String(r['Date Start'] || '2026-08-03');
-        await upsertSkmTrainee(
-          {
-            id: `skm_${sid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
-            studentId: sid,
-            myspikeId: String(r['MySPIKE ID'] || ''),
-            myspikeStatus: String(r['MySPIKE ID'] || '').trim() ? 'REGISTERED' : 'UNREGISTERED',
-            fullName: name.toUpperCase(),
-            nricOrPassport: ic,
-            gender: inferGenderFromNric(ic) || 'MALE',
-            dob: inferDobFromNric(ic) || '',
-            race: String(r['Race'] || 'Melayu'),
-            academicQual: String(r['Academic Qual'] || 'SPM'),
-            okuStatus: 'NO',
-            okuDetails: '',
-            phone: String(r['Phone'] || ''),
-            email: String(r['Email'] || ''),
-            homeAddress: String(r['Home Address'] || ''),
-            programmeCode: prog.code,
-            programmeName: prog.name,
-            nossCode: prog.nossCode,
-            tahap: prog.tahap,
-            intakeYear: Number(r['Intake Year'] || 2026),
-            batchNumber: String(r['Batch'] || '7th Batch'),
-            classroomMonths: prog.classroomMonths,
-            liMonths: prog.liMonths,
-            dateStart: start,
-            industrialTrainingStart: addMonthsISO(start, prog.classroomMonths),
-            projectedDateEnd: addMonthsISO(start, prog.classroomMonths + prog.liMonths),
-            deferredFinalExamDate: '',
-            hostCompany: { name: '', address: '', supervisor: '', phone: '' },
-            ptpkStatus: String(r['Funding'] || 'PTPK').toUpperCase() === 'CASH' ? 'CASH' : 'PTPK',
-            approvedPtpkAmount: prog.tuitionFee,
-            trainingStatus: 'ACTIVE_GIS',
-            feeScheduleVersion: scheduleVer,
-            guardian: {
-              name: String(r['Guardian Name'] || 'PARENT/GUARDIAN'),
-              nric: '',
-              relationship: 'Parent',
-              phone: String(r['Guardian Phone'] || ''),
-              homePhone: '',
-              email: '',
-              address: '',
-            },
-            balances: {
-              registrationFee: regFeeDefault,
-              registrationPaid: 0,
-              uniformFee: prog.uniformFee,
-              uniformPaid: 0,
-              tuitionFee: prog.tuitionFee,
-              tuitionPaid: 0,
-              resitRedoArrears: 0,
-              repeatArrears: 0,
-              hostelArrears: 0,
-            },
-            appeals: { academicAppeal: false, academicAppealApproved: false, financeAppeal: false, financeAppealApproved: false, financeRemarks: '' },
-            hostel: { status: 'OWN_ACCOMMODATION', deposit: 0, outstanding: 0, monthsOutstanding: 0 },
-            competencies: [],
-            createdBy: currentUser.uid,
-          },
-          true
-        );
-        imported++;
-      }
-      setMsg(`Imported ${imported} SKM trainee records from "${file.name}".`);
-      await onRefresh();
-    } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Bulk import failed.');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
   const handleDelete = async (t: SkmTrainee) => {
     if (!canEditSkmCore(currentUser.role)) return;
     try {
@@ -334,23 +189,6 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
           >
             <Download className="w-3.5 h-3.5" /> Export MySPIKE (.xlsx)
           </button>
-
-          {canEditSkmIntakeOrContact(currentUser.role) && (
-            <>
-              <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer whitespace-nowrap">
-                <FileSpreadsheet className="w-3.5 h-3.5" /> Import CSV/Excel
-                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleBulkImport} className="hidden" />
-              </label>
-
-              <button
-                type="button"
-                onClick={openNewModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" /> New SKM Trainee
-              </button>
-            </>
-          )}
         </div>
       </div>
 
@@ -471,7 +309,7 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-500">
-                    No SKM trainee records found.
+                    No SKM trainee records found. Use &ldquo;Student Registration&rdquo; to enroll trainees or Master Admin&apos;s &ldquo;Load Demo GIS Data&rdquo;.
                   </td>
                 </tr>
               )}

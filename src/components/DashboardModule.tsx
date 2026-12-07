@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, BookOpen, Calendar, CreditCard, Database, FileText, GraduationCap, Users } from 'lucide-react';
+import { ArrowRight, BookOpen, Calendar, CreditCard, Database, FileText, GraduationCap, UserPlus, Users } from 'lucide-react';
 import { computeFeeLedgerBreakdown, formatRM } from '../lib/formatters';
 import { canAccessSection, NavSectionKey, ROLE_LABELS } from '../lib/rbac';
 import {
@@ -133,6 +133,23 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
 
       {/* Quick Action Modules */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {canAccessSection(effectiveRole, 'REGISTRATION_HUB') && (
+          <button
+            type="button"
+            onClick={() => onNavigate('REGISTRATION_HUB')}
+            className="bg-white border border-slate-200 rounded-lg p-5 text-left hover:border-slate-400 transition-colors cursor-pointer group"
+          >
+            <div className="flex items-center justify-between">
+              <UserPlus className="w-5 h-5 text-slate-800" />
+              <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-slate-900" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900 mt-3">Student Registration Hub</h3>
+            <p className="text-xs text-slate-600 mt-1">
+              Single intake counter (Diploma &amp; SKM) or download/upload the combined Excel template.
+            </p>
+          </button>
+        )}
+
         {canAccessSection(effectiveRole, 'DIPLOMA_REGISTRY') && (
           <button
             type="button"

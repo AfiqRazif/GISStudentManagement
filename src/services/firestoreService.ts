@@ -558,3 +558,90 @@ export async function seedDemoGisData(actorUid: string, actorEmail: string): Pro
     handleFirestoreError(error, OperationType.WRITE, 'seedDemoGisData');
   }
 }
+
+export async function clearDemoGisData(
+  actorUid: string,
+  actorEmail: string,
+  options: { resetRefCounters?: boolean } = {}
+): Promise<{ diplomaDeleted: number; skmDeleted: number; txDeleted: number; countersReset: boolean }> {
+  const { resetRefCounters = true } = options;
+  try {
+    const demoDiplomaIds = buildDemoDiplomaStudents(actorUid).map((s) => s.id);
+    const demoSkmIds = buildDemoSkmTrainees(actorUid).map((t) => t.id);
+
+    const [dipSnaps, skmSnaps, dipTxSnaps, skmTxSnaps] = await Promise.all([
+      Promise.all(demoDiplomaIds.map((id) => getDoc(doc(db, 'students_diploma', id)))),
+      Promise.all(demoSkmIds.map((id) => getDoc(doc(db, 'students_skm', id)))),
+      Promise.all(
+        demoDiplomaIds.map((id) =>
+          getDocs(query(collection(db, 'students_diploma', id, 'paymentTransactions'), limit(200)))
+        )
+      ),
+      Promise.all(
+        demoSkmIds.map((id) =>
+          getDocs(query(collection(db, 'students_skm', id, 'paymentTransactions'), limit(200)))
+        )
+      ),
+    ]);
+
+    const deleteRefs = [
+      ...dipTxSnaps.flatMap((snap) => snap.docs.map((d) => d.ref)),
+      ...skmTxSnaps.flatMap((snap) => snap.docs.map((d) => d.ref)),
+      ...dipSnaps.filter((s) => s.exists()).map((s) => s.ref),
+      ...skmSnaps.filter((s) => s.exists()).map((s) => s.ref),
+    ];
+
+    const diplomaDeleted = dipSnaps.filter((s) => s.exists()).length;
+    const skmDeleted = skmSnaps.filter((s) => s.exists()).length;
+    const txDeleted =
+      dipTxSnaps.reduce((acc, s) => acc + s.size, 0) + skmTxSnaps.reduce((acc, s) => acc + s.size, 0);
+
+    // Chunk deletes cleanly if paymentTransactions ever push total ops near Firestore's 500-op batch cap
+    for (let i = 0; i < deleteRefs.length; i += 400) {
+      const chunk = deleteRefs.slice(i, i + 400);
+      const delBatch = writeBatch(db);
+      for (const refItem of chunk) {
+        delBatch.delete(refItem);
+      }
+      await delBatch.commit();
+    }
+
+    const metaBatch = writeBatch(db);
+    if (resetRefCounters) {
+      const zeroCounters: RefCounters = {
+        docType: 'REF_COUNTERS',
+        OL_DIPLOMA: 0,
+        OL_SKM: 0,
+        NOTF_DIP: 0,
+        NOTF_SKM: 0,
+        DIP001: 0,
+        PENGESAHAN_DIP: 0,
+        PENGESAHAN_SKM: 0,
+        COMPLETION_DIP: 0,
+        COMPLETION_SKM: 0,
+        QUIT: 0,
+        RECEIPT: 0,
+      };
+      metaBatch.set(doc(db, 'settings', 'refCounters'), {
+        ...zeroCounters,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    metaBatch.set(doc(db, 'audit_logs', `log_clear_demo_${Date.now()}`), {
+      actorUid,
+      actorEmail,
+      actorRole: 'MASTER_ADMIN',
+      action: 'CLEAR_DEMO_GIS_DATA',
+      targetCollection: 'students_diploma,students_skm',
+      targetId: 'DEMO_COHORT',
+      summary: `Cleared ${diplomaDeleted} demo Diploma students, ${skmDeleted} demo SKM trainees, and ${txDeleted} paymentTransactions${resetRefCounters ? '; reset refCounters to 0' : ''}.`,
+      createdAt: serverTimestamp(),
+    });
+
+    await metaBatch.commit();
+    return { diplomaDeleted, skmDeleted, txDeleted, countersReset: resetRefCounters };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'clearDemoGisData');
+  }
+}

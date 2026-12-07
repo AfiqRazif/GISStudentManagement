@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Download, FileSpreadsheet, Plus, Printer, Search, Edit3, CheckCircle2, AlertCircle, Trash2 } from 'lucide-react';
+import { Download, Printer, Search, Edit3, CheckCircle2, AlertCircle, Trash2 } from 'lucide-react';
 import { DIPLOMA_PROGRAMMES_SEED } from '../data/seedDefaults';
 import { formatRM, inferDobFromNric, inferGenderFromNric } from '../lib/formatters';
 import { canApproveAppealsOrQuit, canEditDiplomaCore, canEditDiplomaIntakeOrContact } from '../lib/rbac';
-import { exportDiplomaEiptsExcel, parseSpreadsheetFile } from '../services/excelService';
+import { exportDiplomaEiptsExcel } from '../services/excelService';
 import { deleteDiplomaStudent, logAuditAction, upsertDiplomaStudent } from '../services/firestoreService';
 import {
   DiplomaAcademicStatus,
@@ -67,66 +67,6 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
     );
   });
 
-  const openNewModal = () => {
-    const firstProg = programmes[0];
-    setIsNewRecord(true);
-    setErr('');
-    setEditing({
-      id: `dip_${Date.now()}`,
-      studentId: `${new Date().getFullYear().toString().slice(-2)}04D${Math.floor(1000 + Math.random() * 8999)}`,
-      idSuffix: '/31',
-      fullName: '',
-      nricOrPassport: '',
-      gender: 'MALE',
-      dob: '',
-      nationality: 'Malaysian',
-      race: 'Melayu',
-      religion: 'Islam',
-      okuStatus: 'NO',
-      phone: '',
-      email: '',
-      homeAddress: '',
-      spmCredits: 3,
-      programmeCode: firstProg.shortCode,
-      programmeName: firstProg.name,
-      mqaCode: firstProg.mqaCode,
-      intakeSession: 'APRIL 2026',
-      dateStart: '2026-04-20',
-      expectedEndDate: '2029-04-20',
-      currentPart: 1,
-      academicStatus: 'ACTIVE_GIS',
-      eiptsSyncStatus: 'PENDING_QUARTERLY_UPDATE',
-      feeScheduleVersion: scheduleVer,
-      guardian: { name: '', nric: '', relationship: 'Father', phone: '', homePhone: '', email: '', address: '' },
-      fundingMode: 'PTPTN',
-      ptptnStatus: 'NEW',
-      approvedLoanAmount: 0,
-      scholarshipName: incentiveNameDefault,
-      scholarshipAmount: incentiveAmountDefault,
-      balances: {
-        registrationFee: regFeeDefault,
-        registrationPaid: 0,
-        uniformFee: firstProg.uniformFee,
-        uniformPaid: 0,
-        tuitionFee: firstProg.promoTuition,
-        tuitionPaid: 0,
-        resitRedoArrears: 0,
-        repeatArrears: 0,
-        hostelArrears: 0,
-      },
-      appeals: {
-        academicAppeal: false,
-        academicAppealApproved: false,
-        financeAppeal: false,
-        financeAppealApproved: false,
-        financeRemarks: '',
-      },
-      hostel: { status: 'OWN_ACCOMMODATION', deposit: 0, outstanding: 0, monthsOutstanding: 0 },
-      subjects: [],
-      createdBy: currentUser.uid,
-    });
-  };
-
   const handleNricChange = (val: string) => {
     if (!editing) return;
     const inferredGender = inferGenderFromNric(val);
@@ -186,91 +126,6 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
     }
   };
 
-  const handleBulkImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setErr('');
-    setMsg('');
-    try {
-      const rows = await parseSpreadsheetFile(file);
-      let imported = 0;
-      for (const r of rows.slice(0, 50)) {
-        const sid = String(r['Student ID'] || r['studentId'] || '').trim();
-        const name = String(r['Full Name'] || r['fullName'] || '').trim();
-        const ic = String(r['NRIC / Passport'] || r['nricOrPassport'] || '').trim();
-        if (!sid || !name || !ic) continue;
-        const pCode = String(r['Programme Code'] || r['programmeCode'] || 'DBA').trim();
-        const prog = programmes.find((p) => p.shortCode === pCode) || programmes[0];
-        await upsertDiplomaStudent(
-          {
-            id: `dip_${sid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
-            studentId: sid,
-            idSuffix: String(r['Suffix'] || '/31'),
-            fullName: name.toUpperCase(),
-            nricOrPassport: ic,
-            gender: inferGenderFromNric(ic) || 'MALE',
-            dob: inferDobFromNric(ic) || '',
-            nationality: String(r['Nationality'] || 'Malaysian'),
-            race: String(r['Race'] || 'Melayu'),
-            religion: String(r['Religion'] || 'Islam'),
-            okuStatus: 'NO',
-            phone: String(r['Phone'] || ''),
-            email: String(r['Email'] || ''),
-            homeAddress: String(r['Home Address'] || ''),
-            spmCredits: Number(r['SPM Credits'] || 3),
-            programmeCode: prog.shortCode,
-            programmeName: prog.name,
-            mqaCode: prog.mqaCode,
-            intakeSession: String(r['Intake Session'] || 'APRIL 2026'),
-            dateStart: '2026-04-20',
-            expectedEndDate: '2029-04-20',
-            currentPart: Number(r['Current Part'] || 1),
-            academicStatus: 'ACTIVE_GIS',
-            eiptsSyncStatus: 'PENDING_QUARTERLY_UPDATE',
-            feeScheduleVersion: scheduleVer,
-            guardian: {
-              name: String(r['Guardian Name'] || 'PARENT/GUARDIAN'),
-              nric: '',
-              relationship: 'Parent',
-              phone: String(r['Guardian Phone'] || ''),
-              homePhone: '',
-              email: '',
-              address: '',
-            },
-            fundingMode: 'PTPTN',
-            ptptnStatus: 'NEW',
-            approvedLoanAmount: 0,
-            scholarshipName: incentiveNameDefault,
-            scholarshipAmount: incentiveAmountDefault,
-            balances: {
-              registrationFee: regFeeDefault,
-              registrationPaid: 0,
-              uniformFee: prog.uniformFee,
-              uniformPaid: 0,
-              tuitionFee: prog.promoTuition,
-              tuitionPaid: 0,
-              resitRedoArrears: 0,
-              repeatArrears: 0,
-              hostelArrears: 0,
-            },
-            appeals: { academicAppeal: false, academicAppealApproved: false, financeAppeal: false, financeAppealApproved: false, financeRemarks: '' },
-            hostel: { status: 'OWN_ACCOMMODATION', deposit: 0, outstanding: 0, monthsOutstanding: 0 },
-            subjects: [],
-            createdBy: currentUser.uid,
-          },
-          true
-        );
-        imported++;
-      }
-      setMsg(`Imported ${imported} Diploma records from "${file.name}".`);
-      await onRefresh();
-    } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Bulk import failed.');
-    } finally {
-      e.target.value = '';
-    }
-  };
-
   const handleDelete = async (s: DiplomaStudent) => {
     if (!canEditDiplomaCore(currentUser.role)) return;
     try {
@@ -309,23 +164,6 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
           >
             <Download className="w-3.5 h-3.5" /> Export e-IPTS (.xlsx)
           </button>
-
-          {canEditDiplomaIntakeOrContact(currentUser.role) && (
-            <>
-              <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer whitespace-nowrap">
-                <FileSpreadsheet className="w-3.5 h-3.5" /> Import CSV/Excel
-                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleBulkImport} className="hidden" />
-              </label>
-
-              <button
-                type="button"
-                onClick={openNewModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" /> New Diploma Intake
-              </button>
-            </>
-          )}
         </div>
       </div>
 
@@ -459,7 +297,7 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-500">
-                    No Diploma student records found. Use &ldquo;New Diploma Intake&rdquo; or Master Admin&apos;s &ldquo;Load Demo GIS Data&rdquo;.
+                    No Diploma student records found. Use &ldquo;Student Registration&rdquo; to enroll applicants or Master Admin&apos;s &ldquo;Load Demo GIS Data&rdquo;.
                   </td>
                 </tr>
               )}

@@ -2,6 +2,7 @@ import { UserRole } from '../types/gis';
 
 export type NavSectionKey =
   | 'DASHBOARD'
+  | 'REGISTRATION_HUB'
   | 'DIPLOMA_REGISTRY'
   | 'SKM_REGISTRY'
   | 'ASSESSMENT_CONSOLE'
@@ -35,6 +36,8 @@ export function canAccessSection(role: UserRole, section: NavSectionKey): boolea
   switch (section) {
     case 'DASHBOARD':
       return true;
+    case 'REGISTRATION_HUB':
+      return ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE'].includes(role);
     case 'DIPLOMA_REGISTRY':
       return ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'FRONT_OFFICE', 'LECTURER'].includes(role);
     case 'SKM_REGISTRY':

@@ -13,6 +13,7 @@ import {
   Menu,
   Scale,
   Settings,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import { DocumentSuiteModule } from './components/DocumentSuiteModule';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeeLedgerModule } from './components/FeeLedgerModule';
 import { SkmRegistryModule } from './components/SkmRegistryModule';
+import { StudentRegistrationModule } from './components/StudentRegistrationModule';
 import {
   DEFAULT_INSTITUTIONAL_SETTINGS,
   DEFAULT_REF_COUNTERS,
@@ -63,6 +65,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'DASHBOARD', label: 'Overview', icon: LayoutDashboard },
+  { key: 'REGISTRATION_HUB', label: 'Student Registration', icon: UserPlus },
   { key: 'DIPLOMA_REGISTRY', label: 'Diploma (e-IPTS)', icon: GraduationCap },
   { key: 'SKM_REGISTRY', label: 'SKM (MySPIKE)', icon: Users },
   { key: 'ASSESSMENT_CONSOLE', label: 'Marks & Attendance', icon: ClipboardCheck },
@@ -347,6 +350,19 @@ export default function App() {
                 onNavigate={setActiveSection}
                 onSeedDemo={currentUser.role === 'MASTER_ADMIN' ? handleSeedDemo : undefined}
                 seeding={seeding}
+              />
+            )}
+
+            {safeSection === 'REGISTRATION_HUB' && (
+              <StudentRegistrationModule
+                currentUser={{ ...currentUser, role: effectiveRole }}
+                diplomaStudents={diplomaStudents}
+                skmTrainees={skmTrainees}
+                activeDipFee={activeDipFee}
+                activeSkmFee={activeSkmFee}
+                activeCalendar={activeCalendar}
+                onRefresh={loadWorkspaceData}
+                onOpenDocument={handleOpenDocument}
               />
             )}
 

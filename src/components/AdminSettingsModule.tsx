@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, Database, KeyRound, Save, Shield, Upload, Users, History, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Building2, Database, KeyRound, Save, Shield, Trash2, Upload, Users, History, CheckCircle2, AlertCircle } from 'lucide-react';
 import { ALL_ROLES, ROLE_LABELS } from '../lib/rbac';
 import {
+  clearDemoGisData,
   fetchAllUsers,
   fetchAuditLogs,
   logAuditAction,
@@ -33,6 +34,9 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
+  const [clearingDemo, setClearingDemo] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [resetCountersOnClear, setResetCountersOnClear] = useState(true);
   const [uploadingAsset, setUploadingAsset] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -133,6 +137,7 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
   };
 
   const handleSeedDemo = async () => {
+    if (currentUser.role !== 'MASTER_ADMIN') return;
     setSeeding(true);
     setErrorMsg('');
     setStatusMsg('');
@@ -147,6 +152,27 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
     }
   };
 
+  const handleClearDemo = async () => {
+    if (currentUser.role !== 'MASTER_ADMIN') return;
+    setClearingDemo(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const res = await clearDemoGisData(currentUser.uid, currentUser.email, {
+        resetRefCounters: resetCountersOnClear,
+      });
+      setConfirmClearOpen(false);
+      setStatusMsg(
+        `Cleared demo cohort: ${res.diplomaDeleted} Diploma student(s), ${res.skmDeleted} SKM trainee(s), and ${res.txDeleted} payment transaction(s)${res.countersReset ? ' (reference counters reset to 0)' : ''}. Institutional settings, calendars, and fee schedules were preserved.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to clear demo students.');
+    } finally {
+      setClearingDemo(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-4">
@@ -157,18 +183,67 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleSeedDemo}
-            disabled={seeding}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded hover:bg-blue-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-          >
-            <Database className="w-3.5 h-3.5" />
-            <span>{seeding ? 'Seeding GIS Data...' : 'Load Demo GIS Data'}</span>
-          </button>
-        </div>
+        {currentUser.role === 'MASTER_ADMIN' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSeedDemo}
+              disabled={seeding || clearingDemo}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded hover:bg-blue-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>{seeding ? 'Seeding GIS Data...' : 'Load Demo GIS Data'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen((prev) => !prev)}
+              disabled={seeding || clearingDemo}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-300 rounded hover:bg-rose-100 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{clearingDemo ? 'Clearing Demo Students...' : 'Clear Demo Students'}</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {confirmClearOpen && currentUser.role === 'MASTER_ADMIN' && (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-lg space-y-3">
+          <div className="text-xs text-rose-950 space-y-1">
+            <div className="font-semibold">Confirm Clear Demo Students</div>
+            <p className="text-rose-800">
+              This will permanently delete only the seeded demo Diploma and SKM student records (and any payment transactions under them). Institutional settings, academic calendars, fee schedules, and real student records will not be touched.
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-rose-950 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={resetCountersOnClear}
+              onChange={(e) => setResetCountersOnClear(e.target.checked)}
+            />
+            <span>Reset document reference counters (settings/refCounters) back to 0</span>
+          </label>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleClearDemo}
+              disabled={clearingDemo}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-rose-700 rounded hover:bg-rose-800 disabled:opacity-60 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{clearingDemo ? 'Clearing...' : 'Yes, Delete Demo Students'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen(false)}
+              disabled={clearingDemo}
+              className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md w-fit">
         <button
