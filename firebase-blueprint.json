@@ -96,6 +96,8 @@
         },
         "eiptsSyncStatus": { "type": "string", "enum": ["SYNCED", "PENDING_QUARTERLY_UPDATE"] },
         "fundingMode": { "type": "string", "enum": ["PTPTN", "CASH_FULL", "CASH_INSTALLMENT", "SPONSORED"] },
+        "priorCumulativeCredits": { "type": "number" },
+        "priorCumulativeQualityPoints": { "type": "number" },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -259,8 +259,12 @@ export function computeFeeLedgerBreakdown(
   };
 }
 
-export function computeDiplomaGpaSummary(subjects: DiplomaSubjectEnrollment[]) {
-  let cumulativeCreditHours = 0;
+export function computeDiplomaGpaSummary(
+  subjects: DiplomaSubjectEnrollment[],
+  priorCumulativeCredits = 0,
+  priorCumulativeQualityPoints = 0
+) {
+  let semesterCreditHours = 0;
   let creditsExempted = 0;
   let semesterQualityPoints = 0;
 
@@ -270,17 +274,31 @@ export function computeDiplomaGpaSummary(subjects: DiplomaSubjectEnrollment[]) {
       continue;
     }
     const gp = Number.isFinite(s.gradePoint) ? s.gradePoint : gradeToPoint(s.grade);
-    cumulativeCreditHours += s.creditHours;
+    semesterCreditHours += s.creditHours;
     semesterQualityPoints += s.creditHours * gp;
   }
 
-  const semesterGpa = cumulativeCreditHours > 0 ? semesterQualityPoints / cumulativeCreditHours : 0;
+  const safePriorCredits =
+    Number.isFinite(priorCumulativeCredits) && priorCumulativeCredits > 0 ? priorCumulativeCredits : 0;
+  const safePriorQualityPoints =
+    Number.isFinite(priorCumulativeQualityPoints) && priorCumulativeQualityPoints > 0
+      ? priorCumulativeQualityPoints
+      : 0;
+
+  const cumulativeCreditHours = safePriorCredits + semesterCreditHours;
+  const cumulativeQualityPoints = safePriorQualityPoints + semesterQualityPoints;
+
+  const semesterGpa = semesterCreditHours > 0 ? semesterQualityPoints / semesterCreditHours : 0;
+  const totalCgpa = cumulativeCreditHours > 0 ? cumulativeQualityPoints / cumulativeCreditHours : 0;
+
   return {
+    semesterCreditHours,
     cumulativeCreditHours,
     creditsExempted,
     semesterQualityPoints,
+    cumulativeQualityPoints,
     semesterGpa,
-    totalCgpa: semesterGpa,
-    averageCgpa: semesterGpa,
+    totalCgpa,
+    averageCgpa: totalCgpa,
   };
 }

@@ -268,6 +268,8 @@ export interface DiplomaStudent {
   appeals: StudentAppeals;
   hostel: HostelInfo;
   subjects: DiplomaSubjectEnrollment[];
+  priorCumulativeCredits?: number;
+  priorCumulativeQualityPoints?: number;
   quitInfo?: QuitInfo;
   createdBy: string;
   createdAt?: unknown;

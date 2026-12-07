@@ -236,7 +236,8 @@ service cloud.firestore {
         'dateStart', 'expectedEndDate', 'currentPart', 'academicStatus',
         'eiptsSyncStatus', 'feeScheduleVersion', 'guardian', 'fundingMode',
         'ptptnStatus', 'approvedLoanAmount', 'scholarshipName', 'scholarshipAmount',
-        'balances', 'appeals', 'hostel', 'subjects', 'quitInfo',
+        'balances', 'appeals', 'hostel', 'subjects',
+        'priorCumulativeCredits', 'priorCumulativeQualityPoints', 'quitInfo',
         'createdBy', 'createdAt', 'updatedAt'
       ])
       && isNonEmptyString(data.studentId, 40)
@@ -273,6 +274,8 @@ service cloud.firestore {
       && data.appeals is map
       && data.hostel is map
       && isOptionalMapArray(data.subjects, 40)
+      && (!('priorCumulativeCredits' in data) || (data.priorCumulativeCredits is number && data.priorCumulativeCredits >= 0 && data.priorCumulativeCredits <= 300))
+      && (!('priorCumulativeQualityPoints' in data) || (data.priorCumulativeQualityPoints is number && data.priorCumulativeQualityPoints >= 0 && data.priorCumulativeQualityPoints <= 1200))
       && isNonEmptyString(data.createdBy, 128)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;

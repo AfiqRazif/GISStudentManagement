@@ -71,9 +71,16 @@ export const DocumentSuiteModule: React.FC<DocumentSuiteModuleProps> = ({
   initialSelection,
   onRefresh,
 }) => {
-  const canViewDiplomaTrack = currentUser.role !== 'SKM_COORDINATOR';
+  const canViewDiplomaTrack = ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'FRONT_OFFICE'].includes(currentUser.role);
+  const canViewSkmTrack = ['MASTER_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE'].includes(currentUser.role);
   const defaultTrack: 'DIPLOMA' | 'SKM' =
-    initialSelection?.track || (canViewDiplomaTrack ? 'DIPLOMA' : 'SKM');
+    initialSelection?.track === 'SKM' && canViewSkmTrack
+      ? 'SKM'
+      : initialSelection?.track === 'DIPLOMA' && canViewDiplomaTrack
+        ? 'DIPLOMA'
+        : canViewDiplomaTrack
+          ? 'DIPLOMA'
+          : 'SKM';
   const [track, setTrack] = useState<'DIPLOMA' | 'SKM'>(defaultTrack);
   const [selectedId, setSelectedId] = useState<string>(
     initialSelection?.studentDocId ||
@@ -115,11 +122,35 @@ export const DocumentSuiteModule: React.FC<DocumentSuiteModuleProps> = ({
 
   useEffect(() => {
     if (initialSelection) {
-      setTrack(initialSelection.track);
-      setSelectedId(initialSelection.studentDocId);
-      setTemplate(initialSelection.template);
+      if (initialSelection.track === 'DIPLOMA' && canViewDiplomaTrack) {
+        setTrack('DIPLOMA');
+        setSelectedId(initialSelection.studentDocId);
+        setTemplate(initialSelection.template);
+      } else if (initialSelection.track === 'SKM' && canViewSkmTrack) {
+        setTrack('SKM');
+        setSelectedId(initialSelection.studentDocId);
+        setTemplate(initialSelection.template);
+      }
     }
-  }, [initialSelection]);
+  }, [initialSelection, canViewDiplomaTrack, canViewSkmTrack]);
+
+  useEffect(() => {
+    if (track === 'DIPLOMA' && !canViewDiplomaTrack && canViewSkmTrack) {
+      setTrack('SKM');
+      setSelectedId(skmTrainees[0]?.id || '');
+      const selectedOpt = TEMPLATE_OPTIONS.find((opt) => opt.key === template);
+      if (selectedOpt?.track === 'DIPLOMA') {
+        setTemplate('OFFER_LETTER_SKM');
+      }
+    } else if (track === 'SKM' && !canViewSkmTrack && canViewDiplomaTrack) {
+      setTrack('DIPLOMA');
+      setSelectedId(diplomaStudents[0]?.id || '');
+      const selectedOpt = TEMPLATE_OPTIONS.find((opt) => opt.key === template);
+      if (selectedOpt?.track === 'SKM') {
+        setTemplate('OFFER_LETTER_DIPLOMA');
+      }
+    }
+  }, [track, canViewDiplomaTrack, canViewSkmTrack, diplomaStudents, skmTrainees, template]);
 
   const activeDiploma = track === 'DIPLOMA'
     ? diplomaStudents.find((s) => s.id === selectedId) || diplomaStudents[0] || null
@@ -255,6 +286,8 @@ export const DocumentSuiteModule: React.FC<DocumentSuiteModuleProps> = ({
               value={track}
               onChange={(e) => {
                 const nextTrack = e.target.value as 'DIPLOMA' | 'SKM';
+                if (nextTrack === 'DIPLOMA' && !canViewDiplomaTrack) return;
+                if (nextTrack === 'SKM' && !canViewSkmTrack) return;
                 setTrack(nextTrack);
                 setSelectedId(nextTrack === 'DIPLOMA' ? diplomaStudents[0]?.id || '' : skmTrainees[0]?.id || '');
                 if (nextTrack === 'SKM' && template === 'OFFER_LETTER_DIPLOMA') setTemplate('OFFER_LETTER_SKM');
@@ -263,7 +296,7 @@ export const DocumentSuiteModule: React.FC<DocumentSuiteModuleProps> = ({
               className="w-full px-2.5 py-2 border border-slate-300 rounded bg-white"
             >
               {canViewDiplomaTrack && <option value="DIPLOMA">Diploma Track</option>}
-              <option value="SKM">SKM Track</option>
+              {canViewSkmTrack && <option value="SKM">SKM Track</option>}
             </select>
           </div>
 

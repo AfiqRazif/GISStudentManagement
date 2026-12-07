@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Plus, Save } from 'lucide-react';
 import { gradeToPoint } from '../lib/formatters';
 import { canEditDiplomaGrades, canEditSkmMarks } from '../lib/rbac';
@@ -41,6 +41,14 @@ export const AssessmentConsoleModule: React.FC<AssessmentConsoleModuleProps> = (
 
   const [dipSubjects, setDipSubjects] = useState<DiplomaSubjectEnrollment[]>(selectedDip?.subjects || []);
   const [skmModules, setSkmModules] = useState<SkmCompetencyModule[]>(selectedSkm?.competencies || []);
+
+  useEffect(() => {
+    setDipSubjects(selectedDip ? selectedDip.subjects.map((sub) => ({ ...sub })) : []);
+  }, [selectedDip]);
+
+  useEffect(() => {
+    setSkmModules(selectedSkm ? selectedSkm.competencies.map((c) => ({ ...c })) : []);
+  }, [selectedSkm]);
 
   const selectDiploma = (s: DiplomaStudent) => {
     setSelectedId(s.id);

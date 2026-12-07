@@ -15,7 +15,11 @@ export const DiplomaMarksheetDoc: React.FC<{
   student: DiplomaStudent;
   printMode: PrintSignatureMode;
 }> = ({ settings, issueDate, student, printMode }) => {
-  const summary = computeDiplomaGpaSummary(student.subjects);
+  const summary = computeDiplomaGpaSummary(
+    student.subjects,
+    student.priorCumulativeCredits,
+    student.priorCumulativeQualityPoints
+  );
 
   return (
     <div className="print-page bg-white p-8 text-[11.5px] text-slate-950 leading-relaxed max-w-[210mm] mx-auto">
