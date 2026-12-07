@@ -1,0 +1,560 @@
+import { User as FirebaseUser } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import {
+  buildDemoDiplomaStudents,
+  buildDemoSkmTrainees,
+  DEFAULT_ACADEMIC_CALENDAR,
+  DEFAULT_DIPLOMA_FEE_SCHEDULE,
+  DEFAULT_INSTITUTIONAL_SETTINGS,
+  DEFAULT_REF_COUNTERS,
+  DEFAULT_SKM_FEE_SCHEDULE,
+} from '../data/seedDefaults';
+import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import {
+  AcademicCalendarConfig,
+  AuditLog,
+  DiplomaStudent,
+  FeeScheduleConfig,
+  InstitutionalSettings,
+  PaymentTransaction,
+  RefCounterKey,
+  RefCounters,
+  SkmTrainee,
+  UserAccount,
+  UserRole,
+} from '../types/gis';
+
+const MASTER_ADMIN_EMAIL = 'afiqjacksonmusic@gmail.com';
+
+export async function ensureUserProfile(firebaseUser: FirebaseUser): Promise<UserAccount> {
+  const path = `users/${firebaseUser.uid}`;
+  try {
+    const userRef = doc(db, 'users', firebaseUser.uid);
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      return snap.data() as UserAccount;
+    }
+
+    const isBootstrap = firebaseUser.email?.toLowerCase() === MASTER_ADMIN_EMAIL && firebaseUser.emailVerified;
+    const assignedRole: UserRole = isBootstrap ? 'MASTER_ADMIN' : 'FRONT_OFFICE';
+    const newProfile: UserAccount = {
+      uid: firebaseUser.uid,
+      email: firebaseUser.email || '',
+      displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'GIS Staff',
+      role: assignedRole,
+      assignedProgrammes: [],
+      assignedBatches: [],
+      status: 'ACTIVE',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(userRef, newProfile);
+    return newProfile;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchAllUsers(): Promise<UserAccount[]> {
+  const path = 'users';
+  try {
+    const q = query(collection(db, path), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as UserAccount);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateUserAccountRole(
+  uid: string,
+  updates: Pick<UserAccount, 'role' | 'status' | 'assignedProgrammes' | 'assignedBatches'>
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchInstitutionalSettings(): Promise<InstitutionalSettings> {
+  const path = 'settings/institutional';
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'institutional'));
+    if (snap.exists()) {
+      return snap.data() as InstitutionalSettings;
+    }
+    return DEFAULT_INSTITUTIONAL_SETTINGS;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveInstitutionalSettings(
+  settings: InstitutionalSettings,
+  actorUid: string
+): Promise<void> {
+  const path = 'settings/institutional';
+  try {
+    await setDoc(doc(db, 'settings', 'institutional'), {
+      ...settings,
+      docType: 'INSTITUTIONAL',
+      updatedBy: actorUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchRefCounters(): Promise<RefCounters> {
+  const path = 'settings/refCounters';
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'refCounters'));
+    if (snap.exists()) {
+      return snap.data() as RefCounters;
+    }
+    return DEFAULT_REF_COUNTERS;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function allocateReferenceNumber(counterKey: RefCounterKey, trackOrTemplate?: string): Promise<string> {
+  const path = 'settings/refCounters';
+  try {
+    const nextNum = await runTransaction(db, async (tx) => {
+      const refDoc = doc(db, 'settings', 'refCounters');
+      const snap = await tx.get(refDoc);
+      const current = snap.exists() ? (snap.data() as RefCounters) : { ...DEFAULT_REF_COUNTERS };
+      const val = (current[counterKey] ?? 0) + 1;
+      const nextCounters: RefCounters = {
+        ...DEFAULT_REF_COUNTERS,
+        ...current,
+        [counterKey]: val,
+        docType: 'REF_COUNTERS',
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        tx.update(refDoc, { [counterKey]: val, updatedAt: serverTimestamp() });
+      } else {
+        tx.set(refDoc, nextCounters);
+      }
+      return val;
+    });
+
+    const year = new Date().getFullYear();
+    const pad3 = String(nextNum).padStart(3, '0');
+    const pad4 = String(nextNum).padStart(4, '0');
+
+    switch (counterKey) {
+      case 'OL_DIPLOMA':
+        return `GIS/SR/OL/DIPLOMA-${pad3}(${year})`;
+      case 'OL_SKM':
+        return `GIS/SR/OL/SKM-${pad4}[${year}]`;
+      case 'NOTF_DIP':
+        return `NOTF-DIP/${year}/${pad4}`;
+      case 'NOTF_SKM':
+        return `NOTF-SKM/${year}/${pad4}`;
+      case 'DIP001':
+        return `GIS/DIP001/${year}-${pad4}`;
+      case 'PENGESAHAN_DIP':
+        return `GIS/HEP/PENGESAHANPELAJAR/DIP/${year}-${pad3}`;
+      case 'PENGESAHAN_SKM':
+        return `GIS/HEP/PENGESAHANPELAJAR/SKM/${year}-${pad3}`;
+      case 'COMPLETION_DIP':
+        return `GIS/HEP/STUDYCOMPLETION/DIPLOMA/${year}-${pad3}`;
+      case 'COMPLETION_SKM':
+        return `GIS/HEP/STUDYCOMPLETION/SKM/${year}-${pad3}`;
+      case 'QUIT':
+        return `GIS/SR01/QUIT${year}-${pad3}`;
+      case 'RECEIPT':
+        return `GIS/RCP/${year}/${pad4}${trackOrTemplate ? `-${trackOrTemplate}` : ''}`;
+      default:
+        return `GIS/REF/${year}/${pad4}`;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchAcademicCalendars(): Promise<AcademicCalendarConfig[]> {
+  const path = 'config_academic_calendars';
+  try {
+    const q = query(collection(db, path), limit(25));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...(d.data() as AcademicCalendarConfig), id: d.id }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function publishAcademicCalendar(
+  calendar: Omit<AcademicCalendarConfig, 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const path = `config_academic_calendars/${calendar.id}`;
+  try {
+    await setDoc(doc(db, 'config_academic_calendars', calendar.id), {
+      academicYear: calendar.academicYear,
+      issuedDate: calendar.issuedDate,
+      versionTag: calendar.versionTag,
+      isActive: calendar.isActive,
+      semesters: calendar.semesters.slice(0, 12),
+      createdBy: calendar.createdBy,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchFeeSchedules(): Promise<FeeScheduleConfig[]> {
+  const path = 'config_fee_schedules';
+  try {
+    const q = query(collection(db, path), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...(d.data() as FeeScheduleConfig), id: d.id }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function publishFeeSchedule(
+  schedule: Omit<FeeScheduleConfig, 'createdAt' | 'updatedAt'>
+): Promise<void> {
+  const path = `config_fee_schedules/${schedule.id}`;
+  try {
+    await setDoc(doc(db, 'config_fee_schedules', schedule.id), {
+      track: schedule.track,
+      versionCode: schedule.versionCode,
+      effectiveLabel: schedule.effectiveLabel,
+      registrationFee: schedule.registrationFee,
+      incentiveName: schedule.incentiveName,
+      incentiveAmount: schedule.incentiveAmount,
+      incentiveNotes: schedule.incentiveNotes,
+      isActive: schedule.isActive,
+      programmes: schedule.programmes.slice(0, 30),
+      createdBy: schedule.createdBy,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchDiplomaStudents(): Promise<DiplomaStudent[]> {
+  const path = 'students_diploma';
+  try {
+    const q = query(collection(db, path), limit(250));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...(d.data() as DiplomaStudent), id: d.id }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function upsertDiplomaStudent(
+  student: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'>,
+  isNew: boolean
+): Promise<void> {
+  const path = `students_diploma/${student.id}`;
+  try {
+    const { id: _ignored, ...payload } = student;
+    if (isNew) {
+      await setDoc(doc(db, 'students_diploma', student.id), {
+        ...payload,
+        subjects: payload.subjects.slice(0, 40),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'students_diploma', student.id), {
+        ...payload,
+        subjects: payload.subjects.slice(0, 40),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function updateDiplomaStudentPartial(
+  docId: string,
+  partial: Record<string, unknown>
+): Promise<void> {
+  const path = `students_diploma/${docId}`;
+  try {
+    await updateDoc(doc(db, 'students_diploma', docId), {
+      ...partial,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteDiplomaStudent(docId: string): Promise<void> {
+  const path = `students_diploma/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'students_diploma', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchSkmTrainees(): Promise<SkmTrainee[]> {
+  const path = 'students_skm';
+  try {
+    const q = query(collection(db, path), limit(250));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...(d.data() as SkmTrainee), id: d.id }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function upsertSkmTrainee(
+  trainee: Omit<SkmTrainee, 'createdAt' | 'updatedAt'>,
+  isNew: boolean
+): Promise<void> {
+  const path = `students_skm/${trainee.id}`;
+  try {
+    const { id: _ignored, ...payload } = trainee;
+    if (isNew) {
+      await setDoc(doc(db, 'students_skm', trainee.id), {
+        ...payload,
+        competencies: payload.competencies.slice(0, 40),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'students_skm', trainee.id), {
+        ...payload,
+        competencies: payload.competencies.slice(0, 40),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function updateSkmTraineePartial(
+  docId: string,
+  partial: Record<string, unknown>
+): Promise<void> {
+  const path = `students_skm/${docId}`;
+  try {
+    await updateDoc(doc(db, 'students_skm', docId), {
+      ...partial,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSkmTrainee(docId: string): Promise<void> {
+  const path = `students_skm/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'students_skm', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchPaymentTransactions(
+  track: 'DIPLOMA' | 'SKM',
+  studentDocId: string
+): Promise<PaymentTransaction[]> {
+  const coll = track === 'DIPLOMA' ? 'students_diploma' : 'students_skm';
+  const path = `${coll}/${studentDocId}/paymentTransactions`;
+  try {
+    const q = query(collection(db, coll, studentDocId, 'paymentTransactions'), orderBy('date', 'desc'), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...(d.data() as PaymentTransaction), id: d.id }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function recordPaymentTransaction(
+  track: 'DIPLOMA' | 'SKM',
+  studentDocId: string,
+  tx: Omit<PaymentTransaction, 'id' | 'createdAt'>,
+  updatedBalances: Record<string, number>
+): Promise<string> {
+  const coll = track === 'DIPLOMA' ? 'students_diploma' : 'students_skm';
+  const txId = `tx_${Date.now()}`;
+  const path = `${coll}/${studentDocId}/paymentTransactions/${txId}`;
+  try {
+    const batch = writeBatch(db);
+    const txRef = doc(db, coll, studentDocId, 'paymentTransactions', txId);
+    batch.set(txRef, {
+      ...tx,
+      createdAt: serverTimestamp(),
+    });
+    const studentRef = doc(db, coll, studentDocId);
+    batch.update(studentRef, {
+      balances: updatedBalances,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return txId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function uploadAssetFile(folder: string, file: File): Promise<string> {
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storageRef = ref(storage, `gis/${folder}/${Date.now()}_${safeName}`);
+  await uploadBytes(storageRef, file);
+  return await getDownloadURL(storageRef);
+}
+
+export async function logAuditAction(
+  entry: Omit<AuditLog, 'id' | 'createdAt'>
+): Promise<void> {
+  const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `audit_logs/${logId}`;
+  try {
+    await setDoc(doc(db, 'audit_logs', logId), {
+      ...entry,
+      summary: entry.summary.slice(0, 400),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchAuditLogs(): Promise<AuditLog[]> {
+  const path = 'audit_logs';
+  try {
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ ...(d.data() as AuditLog), id: d.id }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function seedDemoGisData(actorUid: string, actorEmail: string): Promise<{ diplomaCount: number; skmCount: number }> {
+  try {
+    const batch = writeBatch(db);
+
+    // 1. Institutional settings & counters
+    batch.set(doc(db, 'settings', 'institutional'), {
+      ...DEFAULT_INSTITUTIONAL_SETTINGS,
+      updatedBy: actorUid,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'settings', 'refCounters'), {
+      ...DEFAULT_REF_COUNTERS,
+      updatedAt: serverTimestamp(),
+    });
+
+    // 2. Academic calendar & fee schedules
+    batch.set(doc(db, 'config_academic_calendars', DEFAULT_ACADEMIC_CALENDAR.id), {
+      academicYear: DEFAULT_ACADEMIC_CALENDAR.academicYear,
+      issuedDate: DEFAULT_ACADEMIC_CALENDAR.issuedDate,
+      versionTag: DEFAULT_ACADEMIC_CALENDAR.versionTag,
+      isActive: DEFAULT_ACADEMIC_CALENDAR.isActive,
+      semesters: DEFAULT_ACADEMIC_CALENDAR.semesters,
+      createdBy: actorUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'config_fee_schedules', DEFAULT_DIPLOMA_FEE_SCHEDULE.id), {
+      track: DEFAULT_DIPLOMA_FEE_SCHEDULE.track,
+      versionCode: DEFAULT_DIPLOMA_FEE_SCHEDULE.versionCode,
+      effectiveLabel: DEFAULT_DIPLOMA_FEE_SCHEDULE.effectiveLabel,
+      registrationFee: DEFAULT_DIPLOMA_FEE_SCHEDULE.registrationFee,
+      incentiveName: DEFAULT_DIPLOMA_FEE_SCHEDULE.incentiveName,
+      incentiveAmount: DEFAULT_DIPLOMA_FEE_SCHEDULE.incentiveAmount,
+      incentiveNotes: DEFAULT_DIPLOMA_FEE_SCHEDULE.incentiveNotes,
+      isActive: DEFAULT_DIPLOMA_FEE_SCHEDULE.isActive,
+      programmes: DEFAULT_DIPLOMA_FEE_SCHEDULE.programmes,
+      createdBy: actorUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'config_fee_schedules', DEFAULT_SKM_FEE_SCHEDULE.id), {
+      track: DEFAULT_SKM_FEE_SCHEDULE.track,
+      versionCode: DEFAULT_SKM_FEE_SCHEDULE.versionCode,
+      effectiveLabel: DEFAULT_SKM_FEE_SCHEDULE.effectiveLabel,
+      registrationFee: DEFAULT_SKM_FEE_SCHEDULE.registrationFee,
+      incentiveName: DEFAULT_SKM_FEE_SCHEDULE.incentiveName,
+      incentiveAmount: DEFAULT_SKM_FEE_SCHEDULE.incentiveAmount,
+      incentiveNotes: DEFAULT_SKM_FEE_SCHEDULE.incentiveNotes,
+      isActive: DEFAULT_SKM_FEE_SCHEDULE.isActive,
+      programmes: DEFAULT_SKM_FEE_SCHEDULE.programmes,
+      createdBy: actorUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    // 3. Demo Diploma & SKM students
+    const diplomaStudents = buildDemoDiplomaStudents(actorUid);
+    for (const s of diplomaStudents) {
+      const { id, ...rest } = s;
+      batch.set(doc(db, 'students_diploma', id), {
+        ...rest,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const skmTrainees = buildDemoSkmTrainees(actorUid);
+    for (const t of skmTrainees) {
+      const { id, ...rest } = t;
+      batch.set(doc(db, 'students_skm', id), {
+        ...rest,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(db, 'audit_logs', `log_seed_${Date.now()}`), {
+      actorUid,
+      actorEmail,
+      actorRole: 'MASTER_ADMIN',
+      action: 'SEED_DEMO_GIS_DATA',
+      targetCollection: 'ALL',
+      targetId: 'DEMO_COHORT',
+      summary: `Seeded institutional defaults, 2026/2027 calendar, fee schedules, ${diplomaStudents.length} Diploma students, and ${skmTrainees.length} SKM trainees.`,
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return { diplomaCount: diplomaStudents.length, skmCount: skmTrainees.length };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'seedDemoGisData');
+  }
+}

@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "InstitutionalSetting": {
+      "title": "InstitutionalSetting",
+      "description": "Global GIS institutional profile, signatories, digital assets, and reference number counters.",
+      "type": "object",
+      "properties": {
+        "docType": { "type": "string", "enum": ["INSTITUTIONAL", "REF_COUNTERS"], "maxLength": 32 },
+        "institutionName": { "type": "string", "maxLength": 200 },
+        "registrationNo": { "type": "string", "maxLength": 40 },
+        "campusAddress": { "type": "string", "maxLength": 400 },
+        "tel": { "type": "string", "maxLength": 40 },
+        "fax": { "type": "string", "maxLength": 40 },
+        "website": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 120 },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "bankAccountNo": { "type": "string", "maxLength": 60 },
+        "bankAccountHolder": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docType", "updatedAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Staff user account with 7-tier GIS RBAC role and optional programme/batch assignments.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["MASTER_ADMIN", "DIPLOMA_ADMIN", "SKM_ADMIN", "SKM_COORDINATOR", "PP", "LECTURER", "FRONT_OFFICE"]
+        },
+        "assignedProgrammes": { "type": "array", "description": "Bounded list <= 20 programme codes." },
+        "assignedBatches": { "type": "array", "description": "Bounded list <= 20 SKM batch labels." },
+        "status": { "type": "string", "enum": ["ACTIVE", "DISABLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AcademicCalendarConfig": {
+      "title": "AcademicCalendarConfig",
+      "description": "Versioned GIS Academic Calendar configuration extracted from PDF or seeded.",
+      "type": "object",
+      "properties": {
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "issuedDate": { "type": "string", "maxLength": 40 },
+        "versionTag": { "type": "string", "maxLength": 60 },
+        "isActive": { "type": "boolean" },
+        "semesters": { "type": "array", "description": "Semester date blocks <= 12." },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["academicYear", "issuedDate", "versionTag", "isActive", "semesters", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FeeScheduleConfig": {
+      "title": "FeeScheduleConfig",
+      "description": "Versioned Diploma or SKM fee & duration schedule.",
+      "type": "object",
+      "properties": {
+        "track": { "type": "string", "enum": ["DIPLOMA", "SKM"] },
+        "versionCode": { "type": "string", "maxLength": 80 },
+        "effectiveLabel": { "type": "string", "maxLength": 120 },
+        "registrationFee": { "type": "number" },
+        "incentiveName": { "type": "string", "maxLength": 120 },
+        "incentiveAmount": { "type": "number" },
+        "incentiveNotes": { "type": "string", "maxLength": 300 },
+        "isActive": { "type": "boolean" },
+        "programmes": { "type": "array", "description": "Programme fee definitions <= 30." },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["track", "versionCode", "registrationFee", "isActive", "programmes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DiplomaStudent": {
+      "title": "DiplomaStudent",
+      "description": "Diploma student master record aligned with e-IPTS and GIS ledger.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 40 },
+        "idSuffix": { "type": "string", "maxLength": 16 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "nricOrPassport": { "type": "string", "maxLength": 40 },
+        "gender": { "type": "string", "enum": ["MALE", "FEMALE"] },
+        "programmeCode": { "type": "string", "maxLength": 16 },
+        "mqaCode": { "type": "string", "maxLength": 40 },
+        "intakeSession": { "type": "string", "maxLength": 40 },
+        "currentPart": { "type": "integer" },
+        "academicStatus": {
+          "type": "string",
+          "enum": ["ACTIVE_GIS", "ACTIVE_PRACTICAL", "COMPLETED_PRACTICAL", "DEFERRED", "ITQ", "QUIT", "MIA", "COMPLETED"]
+        },
+        "eiptsSyncStatus": { "type": "string", "enum": ["SYNCED", "PENDING_QUARTERLY_UPDATE"] },
+        "fundingMode": { "type": "string", "enum": ["PTPTN", "CASH_FULL", "CASH_INSTALLMENT", "SPONSORED"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentId", "fullName", "nricOrPassport", "gender", "programmeCode",
+        "mqaCode", "intakeSession", "currentPart", "academicStatus", "eiptsSyncStatus",
+        "fundingMode", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "SkmTrainee": {
+      "title": "SkmTrainee",
+      "description": "SKM trainee master record aligned with MySPIKE, PTPK, and X+Y LI tracking.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 40 },
+        "myspikeId": { "type": "string", "maxLength": 40 },
+        "myspikeStatus": { "type": "string", "enum": ["REGISTERED", "UNREGISTERED"] },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "nricOrPassport": { "type": "string", "maxLength": 40 },
+        "gender": { "type": "string", "enum": ["MALE", "FEMALE"] },
+        "programmeCode": { "type": "string", "maxLength": 16 },
+        "nossCode": { "type": "string", "maxLength": 40 },
+        "tahap": { "type": "string", "maxLength": 32 },
+        "intakeYear": { "type": "integer" },
+        "batchNumber": { "type": "string", "maxLength": 40 },
+        "ptpkStatus": { "type": "string", "enum": ["PTPK", "CASH"] },
+        "trainingStatus": {
+          "type": "string",
+          "enum": ["ACTIVE_GIS", "ACTIVE_LI", "TRAINING_ENDED", "MIA", "MC", "ITQ", "QUIT", "COMPLETE", "FAILED_REPEAT"]
+        },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentId", "myspikeStatus", "fullName", "nricOrPassport", "gender",
+        "programmeCode", "nossCode", "tahap", "intakeYear", "batchNumber",
+        "ptpkStatus", "trainingStatus", "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "PaymentTransaction": {
+      "title": "PaymentTransaction",
+      "description": "Immutable payment ledger transaction under a Diploma or SKM student.",
+      "type": "object",
+      "properties": {
+        "receiptNo": { "type": "string", "maxLength": 60 },
+        "date": { "type": "string", "maxLength": 32 },
+        "amount": { "type": "number" },
+        "category": { "type": "string", "enum": ["REGISTRATION", "UNIFORM", "TUITION", "RESIT_REDO", "REPEAT", "HOSTEL"] },
+        "mode": { "type": "string", "enum": ["BANK_TRANSFER", "CASH", "CHEQUE", "PTPTN_DISBURSEMENT", "PTPK_DISBURSEMENT", "EPF"] },
+        "referenceNo": { "type": "string", "maxLength": 80 },
+        "bankSlipUrl": { "type": "string", "maxLength": 1000 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["receiptNo", "date", "amount", "category", "mode", "recordedBy", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable institutional audit log entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetCollection": { "type": "string", "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "targetCollection", "targetId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/InstitutionalSetting" },
+      "description": "Global GIS institutional defaults and document reference counters."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Staff user accounts and 7-tier RBAC roles."
+    },
+    "/config_academic_calendars/{calendarId}": {
+      "schema": { "$ref": "#/entities/AcademicCalendarConfig" },
+      "description": "Versioned academic calendar schedules."
+    },
+    "/config_fee_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/FeeScheduleConfig" },
+      "description": "Versioned Diploma and SKM fee and duration schedules."
+    },
+    "/students_diploma/{studentDocId}": {
+      "schema": { "$ref": "#/entities/DiplomaStudent" },
+      "description": "Diploma students aligned with e-IPTS."
+    },
+    "/students_diploma/{studentDocId}/paymentTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/PaymentTransaction" },
+      "description": "Audit-safe payment transactions for Diploma students."
+    },
+    "/students_skm/{studentDocId}": {
+      "schema": { "$ref": "#/entities/SkmTrainee" },
+      "description": "SKM trainees aligned with MySPIKE."
+    },
+    "/students_skm/{studentDocId}/paymentTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/PaymentTransaction" },
+      "description": "Audit-safe payment transactions for SKM trainees."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable operational audit logs."
+    }
+  }
+}

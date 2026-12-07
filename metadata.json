@@ -1,0 +1,6 @@
+{
+  "name": "GIS Academic & Registry Management System",
+  "description": "Global Institute of Studies (NZ Academy Sdn. Bhd. 519062-A) student registry, fee ledger, AI rule engine, official A4 document generator, and BOD reporting suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

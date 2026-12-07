@@ -1,0 +1,578 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'afiqjacksonmusic@gmail.com';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveStaff() {
+      return isBootstrappedAdmin() || (isSignedIn() && userDocExists() && userData().status == 'ACTIVE');
+    }
+
+    function hasRole(roles) {
+      return isBootstrappedAdmin() || (isActiveStaff() && userData().role in roles);
+    }
+
+    function isMasterAdmin() {
+      return hasRole(['MASTER_ADMIN']);
+    }
+
+    function isDiplomaAdmin() {
+      return hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN']);
+    }
+
+    function isSkmAdmin() {
+      return hasRole(['MASTER_ADMIN', 'SKM_ADMIN']);
+    }
+
+    function isSkmCoordinator() {
+      return hasRole(['MASTER_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR']);
+    }
+
+    function isPP() {
+      return hasRole(['MASTER_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'PP']);
+    }
+
+    function isLecturer() {
+      return hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'LECTURER']);
+    }
+
+    function isFrontOfficeDiploma() {
+      return hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'FRONT_OFFICE']);
+    }
+
+    function isFrontOfficeSkm() {
+      return hasRole(['MASTER_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE']);
+    }
+
+    function isFrontOfficeAny() {
+      return hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE']);
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isOptionalStringArray(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
+    }
+
+    function isOptionalMapArray(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is map);
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidInstitutionalSetting(data) {
+      return data.keys().hasAll([
+        'docType', 'institutionName', 'registrationNo', 'campusAddress',
+        'tel', 'fax', 'website', 'email', 'bankName', 'bankAccountNo',
+        'bankAccountHolder', 'signatories', 'assets', 'defaultPrintMode', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'docType', 'institutionName', 'registrationNo', 'campusAddress',
+        'tel', 'fax', 'website', 'email', 'bankName', 'bankAccountNo',
+        'bankAccountHolder', 'signatories', 'assets', 'defaultPrintMode',
+        'updatedAt', 'updatedBy'
+      ])
+      && data.docType == 'INSTITUTIONAL'
+      && isNonEmptyString(data.institutionName, 200)
+      && isNonEmptyString(data.registrationNo, 40)
+      && isNonEmptyString(data.campusAddress, 400)
+      && isBoundedString(data.tel, 40)
+      && isBoundedString(data.fax, 40)
+      && isBoundedString(data.website, 120)
+      && isBoundedString(data.email, 120)
+      && isBoundedString(data.bankName, 120)
+      && isBoundedString(data.bankAccountNo, 60)
+      && isBoundedString(data.bankAccountHolder, 160)
+      && data.signatories is map
+      && data.assets is map
+      && data.defaultPrintMode in ['SIGN_AND_STAMP', 'SIGN_ONLY', 'WET_INK']
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidRefCounters(data) {
+      return data.keys().hasAll([
+        'docType', 'OL_DIPLOMA', 'OL_SKM', 'NOTF_DIP', 'NOTF_SKM', 'DIP001',
+        'PENGESAHAN_DIP', 'PENGESAHAN_SKM', 'COMPLETION_DIP', 'COMPLETION_SKM',
+        'QUIT', 'RECEIPT', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'docType', 'OL_DIPLOMA', 'OL_SKM', 'NOTF_DIP', 'NOTF_SKM', 'DIP001',
+        'PENGESAHAN_DIP', 'PENGESAHAN_SKM', 'COMPLETION_DIP', 'COMPLETION_SKM',
+        'QUIT', 'RECEIPT', 'updatedAt'
+      ])
+      && data.docType == 'REF_COUNTERS'
+      && data.OL_DIPLOMA is int && data.OL_DIPLOMA >= 0
+      && data.OL_SKM is int && data.OL_SKM >= 0
+      && data.NOTF_DIP is int && data.NOTF_DIP >= 0
+      && data.NOTF_SKM is int && data.NOTF_SKM >= 0
+      && data.DIP001 is int && data.DIP001 >= 0
+      && data.PENGESAHAN_DIP is int && data.PENGESAHAN_DIP >= 0
+      && data.PENGESAHAN_SKM is int && data.PENGESAHAN_SKM >= 0
+      && data.COMPLETION_DIP is int && data.COMPLETION_DIP >= 0
+      && data.COMPLETION_SKM is int && data.COMPLETION_SKM >= 0
+      && data.QUIT is int && data.QUIT >= 0
+      && data.RECEIPT is int && data.RECEIPT >= 0
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'role', 'assignedProgrammes',
+        'assignedBatches', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'role', 'assignedProgrammes',
+        'assignedBatches', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.uid == userId
+      && isNonEmptyString(data.email, 160)
+      && isNonEmptyString(data.displayName, 120)
+      && data.role in ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'PP', 'LECTURER', 'FRONT_OFFICE']
+      && isOptionalStringArray(data.assignedProgrammes, 20)
+      && isOptionalStringArray(data.assignedBatches, 20)
+      && data.status in ['ACTIVE', 'DISABLED']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAcademicCalendar(data) {
+      return data.keys().hasAll([
+        'academicYear', 'issuedDate', 'versionTag', 'isActive',
+        'semesters', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'academicYear', 'issuedDate', 'versionTag', 'isActive',
+        'semesters', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && isNonEmptyString(data.academicYear, 40)
+      && isNonEmptyString(data.issuedDate, 40)
+      && isNonEmptyString(data.versionTag, 60)
+      && data.isActive is bool
+      && isOptionalMapArray(data.semesters, 12)
+      && isNonEmptyString(data.createdBy, 128)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidFeeSchedule(data) {
+      return data.keys().hasAll([
+        'track', 'versionCode', 'effectiveLabel', 'registrationFee',
+        'incentiveName', 'incentiveAmount', 'incentiveNotes', 'isActive',
+        'programmes', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'track', 'versionCode', 'effectiveLabel', 'registrationFee',
+        'incentiveName', 'incentiveAmount', 'incentiveNotes', 'isActive',
+        'programmes', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.track in ['DIPLOMA', 'SKM']
+      && isNonEmptyString(data.versionCode, 80)
+      && isBoundedString(data.effectiveLabel, 120)
+      && data.registrationFee is number && data.registrationFee >= 0
+      && isBoundedString(data.incentiveName, 120)
+      && data.incentiveAmount is number && data.incentiveAmount >= 0
+      && isBoundedString(data.incentiveNotes, 300)
+      && data.isActive is bool
+      && isOptionalMapArray(data.programmes, 30)
+      && isNonEmptyString(data.createdBy, 128)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDiplomaStudent(data) {
+      return data.keys().hasAll([
+        'studentId', 'idSuffix', 'fullName', 'nricOrPassport', 'gender',
+        'dob', 'nationality', 'race', 'religion', 'okuStatus',
+        'phone', 'email', 'homeAddress', 'spmCredits',
+        'programmeCode', 'programmeName', 'mqaCode', 'intakeSession',
+        'dateStart', 'expectedEndDate', 'currentPart', 'academicStatus',
+        'eiptsSyncStatus', 'feeScheduleVersion', 'guardian', 'fundingMode',
+        'ptptnStatus', 'approvedLoanAmount', 'scholarshipName', 'scholarshipAmount',
+        'balances', 'appeals', 'hostel', 'subjects',
+        'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'studentId', 'idSuffix', 'fullName', 'nricOrPassport', 'gender',
+        'dob', 'nationality', 'race', 'religion', 'okuStatus',
+        'phone', 'email', 'homeAddress', 'spmCredits',
+        'programmeCode', 'programmeName', 'mqaCode', 'intakeSession',
+        'dateStart', 'expectedEndDate', 'currentPart', 'academicStatus',
+        'eiptsSyncStatus', 'feeScheduleVersion', 'guardian', 'fundingMode',
+        'ptptnStatus', 'approvedLoanAmount', 'scholarshipName', 'scholarshipAmount',
+        'balances', 'appeals', 'hostel', 'subjects', 'quitInfo',
+        'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && isNonEmptyString(data.studentId, 40)
+      && isBoundedString(data.idSuffix, 16)
+      && isNonEmptyString(data.fullName, 160)
+      && isNonEmptyString(data.nricOrPassport, 40)
+      && data.gender in ['MALE', 'FEMALE']
+      && isBoundedString(data.dob, 24)
+      && isBoundedString(data.nationality, 60)
+      && isBoundedString(data.race, 40)
+      && isBoundedString(data.religion, 40)
+      && data.okuStatus in ['NO', 'YES']
+      && isBoundedString(data.phone, 40)
+      && isBoundedString(data.email, 160)
+      && isBoundedString(data.homeAddress, 400)
+      && data.spmCredits is int && data.spmCredits >= 0 && data.spmCredits <= 20
+      && isNonEmptyString(data.programmeCode, 16)
+      && isNonEmptyString(data.programmeName, 160)
+      && isNonEmptyString(data.mqaCode, 40)
+      && isNonEmptyString(data.intakeSession, 40)
+      && isBoundedString(data.dateStart, 24)
+      && isBoundedString(data.expectedEndDate, 24)
+      && data.currentPart is int && data.currentPart >= 1 && data.currentPart <= 11
+      && data.academicStatus in ['ACTIVE_GIS', 'ACTIVE_PRACTICAL', 'COMPLETED_PRACTICAL', 'DEFERRED', 'ITQ', 'QUIT', 'MIA', 'COMPLETED']
+      && data.eiptsSyncStatus in ['SYNCED', 'PENDING_QUARTERLY_UPDATE']
+      && isBoundedString(data.feeScheduleVersion, 80)
+      && data.guardian is map
+      && data.fundingMode in ['PTPTN', 'CASH_FULL', 'CASH_INSTALLMENT', 'SPONSORED']
+      && data.ptptnStatus in ['NEW', 'EXISTING', 'FULLY_RECEIVED', 'FAILED', 'INACTIVE']
+      && data.approvedLoanAmount is number && data.approvedLoanAmount >= 0
+      && isBoundedString(data.scholarshipName, 120)
+      && data.scholarshipAmount is number && data.scholarshipAmount >= 0
+      && data.balances is map
+      && data.appeals is map
+      && data.hostel is map
+      && isOptionalMapArray(data.subjects, 40)
+      && isNonEmptyString(data.createdBy, 128)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSkmTrainee(data) {
+      return data.keys().hasAll([
+        'studentId', 'myspikeId', 'myspikeStatus', 'fullName', 'nricOrPassport',
+        'gender', 'dob', 'race', 'academicQual', 'okuStatus', 'okuDetails',
+        'phone', 'email', 'homeAddress', 'programmeCode', 'programmeName',
+        'nossCode', 'tahap', 'intakeYear', 'batchNumber',
+        'classroomMonths', 'liMonths', 'dateStart', 'industrialTrainingStart',
+        'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany',
+        'ptpkStatus', 'approvedPtpkAmount', 'trainingStatus', 'feeScheduleVersion',
+        'guardian', 'balances', 'appeals', 'hostel', 'competencies',
+        'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'studentId', 'myspikeId', 'myspikeStatus', 'fullName', 'nricOrPassport',
+        'gender', 'dob', 'race', 'academicQual', 'okuStatus', 'okuDetails',
+        'phone', 'email', 'homeAddress', 'programmeCode', 'programmeName',
+        'nossCode', 'tahap', 'intakeYear', 'batchNumber',
+        'classroomMonths', 'liMonths', 'dateStart', 'industrialTrainingStart',
+        'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany',
+        'ptpkStatus', 'approvedPtpkAmount', 'trainingStatus', 'feeScheduleVersion',
+        'guardian', 'balances', 'appeals', 'hostel', 'competencies', 'quitInfo',
+        'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && isNonEmptyString(data.studentId, 40)
+      && isBoundedString(data.myspikeId, 40)
+      && data.myspikeStatus in ['REGISTERED', 'UNREGISTERED']
+      && isNonEmptyString(data.fullName, 160)
+      && isNonEmptyString(data.nricOrPassport, 40)
+      && data.gender in ['MALE', 'FEMALE']
+      && isBoundedString(data.dob, 24)
+      && isBoundedString(data.race, 40)
+      && isBoundedString(data.academicQual, 120)
+      && data.okuStatus in ['NO', 'YES']
+      && isBoundedString(data.okuDetails, 200)
+      && isBoundedString(data.phone, 40)
+      && isBoundedString(data.email, 160)
+      && isBoundedString(data.homeAddress, 400)
+      && isNonEmptyString(data.programmeCode, 16)
+      && isNonEmptyString(data.programmeName, 160)
+      && isNonEmptyString(data.nossCode, 40)
+      && isNonEmptyString(data.tahap, 32)
+      && data.intakeYear is int && data.intakeYear >= 2020 && data.intakeYear <= 2040
+      && isNonEmptyString(data.batchNumber, 40)
+      && data.classroomMonths is int && data.classroomMonths >= 0 && data.classroomMonths <= 48
+      && data.liMonths is int && data.liMonths >= 0 && data.liMonths <= 24
+      && isBoundedString(data.dateStart, 24)
+      && isBoundedString(data.industrialTrainingStart, 24)
+      && isBoundedString(data.projectedDateEnd, 24)
+      && isBoundedString(data.deferredFinalExamDate, 24)
+      && data.hostCompany is map
+      && data.ptpkStatus in ['PTPK', 'CASH']
+      && data.approvedPtpkAmount is number && data.approvedPtpkAmount >= 0
+      && data.trainingStatus in ['ACTIVE_GIS', 'ACTIVE_LI', 'TRAINING_ENDED', 'MIA', 'MC', 'ITQ', 'QUIT', 'COMPLETE', 'FAILED_REPEAT']
+      && isBoundedString(data.feeScheduleVersion, 80)
+      && data.guardian is map
+      && data.balances is map
+      && data.appeals is map
+      && data.hostel is map
+      && isOptionalMapArray(data.competencies, 40)
+      && isNonEmptyString(data.createdBy, 128)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentTransaction(data) {
+      return data.keys().hasAll([
+        'receiptNo', 'date', 'amount', 'category', 'mode',
+        'referenceNo', 'bankSlipUrl', 'recordedBy', 'notes', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'receiptNo', 'date', 'amount', 'category', 'mode',
+        'referenceNo', 'bankSlipUrl', 'recordedBy', 'notes', 'createdAt'
+      ])
+      && isNonEmptyString(data.receiptNo, 60)
+      && isNonEmptyString(data.date, 32)
+      && data.amount is number && data.amount > 0 && data.amount <= 500000
+      && data.category in ['REGISTRATION', 'UNIFORM', 'TUITION', 'RESIT_REDO', 'REPEAT', 'HOSTEL']
+      && data.mode in ['BANK_TRANSFER', 'CASH', 'CHEQUE', 'PTPTN_DISBURSEMENT', 'PTPK_DISBURSEMENT', 'EPF']
+      && isBoundedString(data.referenceNo, 80)
+      && isBoundedString(data.bankSlipUrl, 1000)
+      && isNonEmptyString(data.recordedBy, 128)
+      && isBoundedString(data.notes, 300)
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+        'actorUid', 'actorEmail', 'actorRole', 'action',
+        'targetCollection', 'targetId', 'summary', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'actorUid', 'actorEmail', 'actorRole', 'action',
+        'targetCollection', 'targetId', 'summary', 'createdAt'
+      ])
+      && data.actorUid == request.auth.uid
+      && isNonEmptyString(data.actorEmail, 160)
+      && isNonEmptyString(data.actorRole, 40)
+      && isNonEmptyString(data.action, 120)
+      && isNonEmptyString(data.targetCollection, 80)
+      && isNonEmptyString(data.targetId, 128)
+      && isNonEmptyString(data.summary, 400)
+      && data.createdAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /settings/{settingId} {
+      allow get: if isActiveStaff() && isValidId(settingId);
+      allow list: if false;
+
+      allow create: if isValidId(settingId) && (
+        (settingId == 'institutional' && isMasterAdmin() && isValidInstitutionalSetting(incoming()) && incoming().updatedAt == request.time) ||
+        (settingId == 'refCounters' && isActiveStaff() && isValidRefCounters(incoming()) && incoming().updatedAt == request.time)
+      );
+
+      allow update: if isValidId(settingId) && (
+        (settingId == 'institutional' && isMasterAdmin() && isValidInstitutionalSetting(incoming()) && incoming().updatedAt == request.time) ||
+        (settingId == 'refCounters' && isActiveStaff() && isValidRefCounters(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+          'OL_DIPLOMA', 'OL_SKM', 'NOTF_DIP', 'NOTF_SKM', 'DIP001',
+          'PENGESAHAN_DIP', 'PENGESAHAN_SKM', 'COMPLETION_DIP', 'COMPLETION_SKM',
+          'QUIT', 'RECEIPT', 'updatedAt'
+        ]))
+      );
+
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isMasterAdmin());
+      allow list: if isMasterAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isMasterAdmin() ||
+          (request.auth.uid == userId && incoming().role == 'FRONT_OFFICE' && incoming().status == 'ACTIVE' && incoming().assignedProgrammes.size() == 0 && incoming().assignedBatches.size() == 0)
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().uid == existing().uid
+        && (
+          isMasterAdmin() ||
+          (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+
+      allow delete: if isMasterAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    match /config_academic_calendars/{calendarId} {
+      allow get: if isActiveStaff() && isValidId(calendarId);
+      allow list: if isActiveStaff();
+      allow create: if isMasterAdmin()
+        && isValidId(calendarId)
+        && isValidAcademicCalendar(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isMasterAdmin()
+        && isValidId(calendarId)
+        && isValidAcademicCalendar(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isMasterAdmin() && isValidId(calendarId);
+    }
+
+    match /config_fee_schedules/{scheduleId} {
+      allow get: if isActiveStaff() && isValidId(scheduleId);
+      allow list: if isActiveStaff();
+      allow create: if isMasterAdmin()
+        && isValidId(scheduleId)
+        && isValidFeeSchedule(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isMasterAdmin()
+        && isValidId(scheduleId)
+        && isValidFeeSchedule(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isMasterAdmin() && isValidId(scheduleId);
+    }
+
+    match /students_diploma/{studentDocId} {
+      allow get: if hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'LECTURER', 'FRONT_OFFICE']) && isValidId(studentDocId);
+      allow list: if hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'LECTURER', 'FRONT_OFFICE']);
+
+      allow create: if isFrontOfficeDiploma()
+        && isValidId(studentDocId)
+        && isValidDiplomaStudent(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isActiveStaff()
+        && isValidId(studentDocId)
+        && isValidDiplomaStudent(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isDiplomaAdmin() ||
+          (isFrontOfficeDiploma() && existing().academicStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'phone', 'email', 'homeAddress', 'guardian', 'balances', 'hostel', 'quitInfo', 'updatedAt'
+          ])) ||
+          (isLecturer() && existing().academicStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'subjects', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isDiplomaAdmin() && isValidId(studentDocId);
+
+      match /paymentTransactions/{txId} {
+        allow get: if hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'FRONT_OFFICE']) && isValidId(studentDocId) && isValidId(txId);
+        allow list: if hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'FRONT_OFFICE']) && isValidId(studentDocId);
+        allow create: if isFrontOfficeAny()
+          && isValidId(studentDocId)
+          && isValidId(txId)
+          && exists(/databases/$(database)/documents/students_diploma/$(studentDocId))
+          && isValidPaymentTransaction(incoming())
+          && incoming().recordedBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isMasterAdmin() && isValidId(studentDocId) && isValidId(txId);
+      }
+    }
+
+    match /students_skm/{studentDocId} {
+      allow get: if hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'PP', 'FRONT_OFFICE']) && isValidId(studentDocId);
+      allow list: if hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'PP', 'FRONT_OFFICE']);
+
+      allow create: if isFrontOfficeSkm()
+        && isValidId(studentDocId)
+        && isValidSkmTrainee(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isActiveStaff()
+        && isValidId(studentDocId)
+        && isValidSkmTrainee(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSkmAdmin() ||
+          (isSkmCoordinator() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'myspikeId', 'myspikeStatus', 'batchNumber', 'industrialTrainingStart',
+            'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany', 'trainingStatus',
+            'competencies', 'appeals', 'updatedAt'
+          ])) ||
+          (isPP() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'competencies', 'trainingStatus', 'updatedAt'
+          ])) ||
+          (isFrontOfficeSkm() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'phone', 'email', 'homeAddress', 'guardian', 'balances', 'hostel', 'quitInfo', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isSkmAdmin() && isValidId(studentDocId);
+
+      match /paymentTransactions/{txId} {
+        allow get: if hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE']) && isValidId(studentDocId) && isValidId(txId);
+        allow list: if hasRole(['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE']) && isValidId(studentDocId);
+        allow create: if isFrontOfficeAny()
+          && isValidId(studentDocId)
+          && isValidId(txId)
+          && exists(/databases/$(database)/documents/students_skm/$(studentDocId))
+          && isValidPaymentTransaction(incoming())
+          && incoming().recordedBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isMasterAdmin() && isValidId(studentDocId) && isValidId(txId);
+      }
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isMasterAdmin() && isValidId(logId);
+      allow list: if isMasterAdmin();
+      allow create: if isActiveStaff()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
