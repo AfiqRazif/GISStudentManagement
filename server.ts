@@ -9,6 +9,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const GEMINI_DOC_MODEL = 'gemini-3.5-flash-lite';
 
 interface FirebaseConfigFile {
   apiKey?: string;
@@ -475,7 +476,7 @@ async function startServer() {
       }
 
       const result = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: GEMINI_DOC_MODEL,
         contents: {
           parts: [
             {
@@ -586,7 +587,7 @@ async function startServer() {
       ].join('\n');
 
       const result = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: GEMINI_DOC_MODEL,
         contents: {
           parts: [...inlineParts, { text: prompt }],
         },
@@ -731,7 +732,7 @@ async function startServer() {
       ].join('\n');
 
       const result = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: GEMINI_DOC_MODEL,
         contents: {
           parts: [...folderParts, { text: prompt }],
         },
