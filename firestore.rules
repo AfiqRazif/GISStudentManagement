@@ -432,6 +432,16 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidStoredDoc(data) {
+      return data.keys().hasAll(['fileName', 'mimeType', 'dataUrl', 'uploadedBy', 'createdAt'])
+        && data.keys().hasOnly(['fileName', 'mimeType', 'dataUrl', 'uploadedBy', 'createdAt'])
+        && isNonEmptyString(data.fileName, 200)
+        && isNonEmptyString(data.mimeType, 60)
+        && isNonEmptyString(data.dataUrl, 950000)
+        && data.uploadedBy == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
     function isValidAuditLog(data) {
       return data.keys().hasAll([
         'actorUid', 'actorEmail', 'actorRole', 'action',
@@ -584,6 +594,18 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isMasterAdmin() && isValidId(studentDocId) && isValidId(txId);
       }
+
+      match /storedDocs/{docFileId} {
+        allow get: if isActiveStaff() && isValidId(studentDocId) && isValidId(docFileId);
+        allow list: if isActiveStaff() && isValidId(studentDocId);
+        allow create: if isActiveStaff()
+          && isValidId(studentDocId)
+          && isValidId(docFileId)
+          && isValidStoredDoc(incoming())
+          && incoming().createdAt == request.time;
+        allow delete: if isActiveStaff() && isValidId(studentDocId) && isValidId(docFileId);
+        allow update: if false;
+      }
     }
 
     match /students_skm/{studentDocId} {
@@ -633,6 +655,18 @@ service cloud.firestore {
           && incoming().createdAt == request.time;
         allow update: if false;
         allow delete: if isMasterAdmin() && isValidId(studentDocId) && isValidId(txId);
+      }
+
+      match /storedDocs/{docFileId} {
+        allow get: if isActiveStaff() && isValidId(studentDocId) && isValidId(docFileId);
+        allow list: if isActiveStaff() && isValidId(studentDocId);
+        allow create: if isActiveStaff()
+          && isValidId(studentDocId)
+          && isValidId(docFileId)
+          && isValidStoredDoc(incoming())
+          && incoming().createdAt == request.time;
+        allow delete: if isActiveStaff() && isValidId(studentDocId) && isValidId(docFileId);
+        allow update: if false;
       }
     }
 

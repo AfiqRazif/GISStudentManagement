@@ -24,7 +24,7 @@ import {
   DEFAULT_REF_COUNTERS,
   DEFAULT_SKM_FEE_SCHEDULE,
 } from '../data/seedDefaults';
-import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import {
   AcademicCalendarConfig,
   AuditLog,
@@ -537,12 +537,131 @@ export async function uploadAssetFile(folder: string, file: File): Promise<strin
   return await getDownloadURL(storageRef);
 }
 
-export async function uploadStudentDocumentFile(studentDocId: string, file: File): Promise<string> {
-  const safeDocId = studentDocId.replace(/[^a-zA-Z0-9_-]/g, '_');
+const MAX_FIRESTORE_DOC_RAW_BYTES = 680 * 1024;
+const MAX_FIRESTORE_DATA_URL_CHARS = 950000;
+const SAFE_DATA_URL_PATTERN = /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,/i;
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Failed to read file as data URL.'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('Failed to read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function uploadStudentDocumentFile(
+  studentDocId: string,
+  file: File,
+  trackHint?: 'DIPLOMA' | 'SKM'
+): Promise<string> {
+  const safeDocId = studentDocId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const trackCollection =
+    trackHint === 'SKM' || (!trackHint && safeDocId.startsWith('skm_'))
+      ? 'students_skm'
+      : 'students_diploma';
+
+  if (file.size <= MAX_FIRESTORE_DOC_RAW_BYTES) {
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      throw new Error('You must be signed in as active staff to save scanned documents.');
+    }
+    const dataUrl = await readFileAsDataUrl(file);
+    if (dataUrl.length <= MAX_FIRESTORE_DATA_URL_CHARS) {
+      const docFileId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const path = `${trackCollection}/${safeDocId}/storedDocs/${docFileId}`;
+      try {
+        await setDoc(doc(db, trackCollection, safeDocId, 'storedDocs', docFileId), {
+          fileName: (file.name.trim() || safeName || 'document').slice(0, 200),
+          mimeType: (file.type || 'application/octet-stream').slice(0, 60),
+          dataUrl,
+          uploadedBy: uid,
+          createdAt: serverTimestamp(),
+        });
+        return `firestore-doc://${trackCollection}/${safeDocId}/storedDocs/${docFileId}`;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+    }
+  }
+
   const storageRef = ref(storage, `student_docs/${safeDocId}/${Date.now()}_${safeName}`);
-  await uploadBytes(storageRef, file);
-  return await getDownloadURL(storageRef);
+  try {
+    return await Promise.race<string>([
+      (async () => {
+        await uploadBytes(storageRef, file);
+        return await getDownloadURL(storageRef);
+      })(),
+      new Promise<string>((_, reject) =>
+        setTimeout(() => reject(new Error('storage/timeout')), 12000)
+      ),
+    ]);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    const code = (error as { code?: string })?.code || '';
+    if (
+      code.includes('storage/unknown') ||
+      code.includes('storage/bucket-not-found') ||
+      code.includes('storage/unauthenticated') ||
+      code.includes('storage/unauthorized') ||
+      msg.includes('storage/unknown') ||
+      msg.includes('storage/timeout') ||
+      msg.toLowerCase().includes('bucket')
+    ) {
+      throw new Error(
+        'Firebase Storage bucket is not enabled for large PDFs (>680KB). Please upload JPG/PNG scans (auto-compressed) or enable Storage in Firebase Console.'
+      );
+    }
+    throw error;
+  }
+}
+
+export async function resolveStudentAttachmentUrl(url: string): Promise<string> {
+  if (url.startsWith('https://')) {
+    return url;
+  }
+  if (url.startsWith('firestore-doc://')) {
+    const rest = url.slice('firestore-doc://'.length);
+    const parts = rest.split('/');
+    if (parts.length !== 4) {
+      throw new Error('Invalid Firestore document reference.');
+    }
+    const [trackCollection, studentDocId, subcoll, docFileId] = parts;
+    if (
+      (trackCollection !== 'students_diploma' && trackCollection !== 'students_skm') ||
+      subcoll !== 'storedDocs' ||
+      !studentDocId ||
+      !docFileId
+    ) {
+      throw new Error('Unsupported Firestore document path.');
+    }
+    const path = `${trackCollection}/${studentDocId}/storedDocs/${docFileId}`;
+    try {
+      const snap = await getDoc(doc(db, trackCollection, studentDocId, 'storedDocs', docFileId));
+      if (!snap.exists()) {
+        throw new Error('Stored document file not found in Firestore.');
+      }
+      const data = snap.data() as { dataUrl?: unknown };
+      const dataUrl = typeof data.dataUrl === 'string' ? data.dataUrl : '';
+      if (!SAFE_DATA_URL_PATTERN.test(dataUrl)) {
+        throw new Error('Stored document has an unsupported or unsafe format.');
+      }
+      return dataUrl;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  }
+  if (SAFE_DATA_URL_PATTERN.test(url)) {
+    return url;
+  }
+  throw new Error('Unsupported document attachment URL.');
 }
 
 export async function logAuditAction(

@@ -189,6 +189,19 @@
         "status", "createdBy", "createdAt", "updatedAt"
       ]
     },
+    "StoredDocumentBlob": {
+      "title": "StoredDocumentBlob",
+      "description": "Base64 data URL document blob fallback stored under a student record when Cloud Storage is unavailable.",
+      "type": "object",
+      "properties": {
+        "fileName": { "type": "string", "maxLength": 200 },
+        "mimeType": { "type": "string", "maxLength": 60 },
+        "dataUrl": { "type": "string", "maxLength": 950000 },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fileName", "mimeType", "dataUrl", "uploadedBy", "createdAt"]
+    },
     "AuditLog": {
       "title": "AuditLog",
       "description": "Immutable institutional audit log entry.",
@@ -231,6 +244,10 @@
       "schema": { "$ref": "#/entities/PaymentTransaction" },
       "description": "Audit-safe payment transactions for Diploma students."
     },
+    "/students_diploma/{studentDocId}/storedDocs/{docFileId}": {
+      "schema": { "$ref": "#/entities/StoredDocumentBlob" },
+      "description": "Firestore-backed scanned document blobs for Diploma students."
+    },
     "/students_skm/{studentDocId}": {
       "schema": { "$ref": "#/entities/SkmTrainee" },
       "description": "SKM trainees aligned with MySPIKE."
@@ -238,6 +255,10 @@
     "/students_skm/{studentDocId}/paymentTransactions/{txId}": {
       "schema": { "$ref": "#/entities/PaymentTransaction" },
       "description": "Audit-safe payment transactions for SKM trainees."
+    },
+    "/students_skm/{studentDocId}/storedDocs/{docFileId}": {
+      "schema": { "$ref": "#/entities/StoredDocumentBlob" },
+      "description": "Firestore-backed scanned document blobs for SKM trainees."
     },
     "/skm_batches/{batchId}": {
       "schema": { "$ref": "#/entities/SkmCohortBatch" },

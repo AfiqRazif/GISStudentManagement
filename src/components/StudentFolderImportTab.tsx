@@ -675,6 +675,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
   const uploadQueuedFilesForDoc = async (
     docId: string,
+    targetTrack: 'DIPLOMA' | 'SKM',
     startingChecklist = createDefaultDocumentChecklist()
   ): Promise<{
     checklist: ReturnType<typeof createDefaultDocumentChecklist>;
@@ -690,7 +691,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       setUploadProgressText(
         `Uploading file ${i + 1} of ${queuedFiles.length}: ${item.file.name} (${formatBytesReadable(item.compressedSize)})...`
       );
-      const url = await uploadStudentDocumentFile(docId, item.file);
+      const url = await uploadStudentDocumentFile(docId, item.file, targetTrack);
 
       const isChecklistKey = item.category !== 'applicationForm' && item.category !== 'other';
       const checklistKey: DocumentChecklistKey | 'OTHER' = isChecklistKey
@@ -767,6 +768,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       try {
         const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(
           existing.id,
+          'DIPLOMA',
           existingChecklist
         );
         setUploadProgressText(`Updating Diploma profile for ${existing.fullName}...`);
@@ -903,6 +905,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       try {
         const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(
           existing.id,
+          'SKM',
           existingChecklist
         );
         setUploadProgressText(`Updating SKM profile for ${existing.fullName}...`);
@@ -1054,7 +1057,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
       setSaving(true);
       try {
-        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId);
+        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId, 'DIPLOMA');
         setUploadProgressText('Saving Diploma student record to Firestore...');
 
         const isUnassigned = !selectedDipProg;
@@ -1189,7 +1192,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
       setSaving(true);
       try {
-        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId);
+        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId, 'SKM');
         setUploadProgressText('Saving SKM trainee record to Firestore...');
 
         const isUnassigned = !selectedSkmProg;
