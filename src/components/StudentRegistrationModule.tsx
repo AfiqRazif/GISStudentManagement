@@ -70,6 +70,7 @@ interface StudentRegistrationModuleProps {
   activeCalendar?: AcademicCalendarConfig;
   onRefresh: () => Promise<void>;
   onOpenDocument: (track: 'DIPLOMA' | 'SKM', studentDocId: string, template: DocumentTemplateKey) => void;
+  onOpenStudentProfile?: (track: 'DIPLOMA' | 'SKM', studentDocId: string) => void;
 }
 
 type RegTab = 'SINGLE' | 'BULK' | 'FOLDER';
@@ -93,6 +94,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
   activeCalendar,
   onRefresh,
   onOpenDocument,
+  onOpenStudentProfile,
 }) => {
   const canRegisterDiploma = canEditDiplomaIntakeOrContact(currentUser.role);
   const canRegisterSkm = canEditSkmIntakeOrContact(currentUser.role);
@@ -1723,6 +1725,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
           canManageDipLoan={canManageDipLoan}
           onRefresh={onRefresh}
           onOpenDocument={onOpenDocument}
+          onOpenStudentProfile={onOpenStudentProfile}
         />
       )}
     </div>

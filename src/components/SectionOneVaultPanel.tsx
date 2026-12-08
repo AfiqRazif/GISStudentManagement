@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { SECTION_I_CHECKLIST_ITEMS } from '../data/seedDefaults';
+import { compressDocumentFile, formatBytesReadable } from '../lib/fileCompressor';
 import {
   ExtractDocPayload,
   ExtractedStudentDocData,
@@ -83,33 +84,27 @@ export const SectionOneVaultPanel: React.FC<SectionOneVaultPanelProps> = ({
     }
 
     const filesToUpload = files.slice(0, availableSlots);
-    const validated: Array<{ file: File; mimeType: string }> = [];
-    for (const file of filesToUpload) {
-      try {
-        const mimeType = resolveSupportedDocMime(file);
-        if (file.size > 10 * 1024 * 1024) {
-          setErrorMsg(`File "${file.name}" exceeds the 10MB limit.`);
-          return;
-        }
-        validated.push({ file, mimeType });
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Unsupported file format.');
-        return;
-      }
-    }
-
     setUploading(true);
     try {
       const matchedMeta = SECTION_I_CHECKLIST_ITEMS.find((i) => i.key === selectedDocKey);
       const addedAttachments: StudentDocumentAttachment[] = [];
+      let totalOriginal = 0;
+      let totalCompressed = 0;
+      let anyCompressed = false;
 
-      for (const { file, mimeType } of validated) {
-        const url = await uploadStudentDocumentFile(studentDocId, file);
-        localFileCacheRef.current.set(url, file);
+      for (const rawFile of filesToUpload) {
+        const compressed = await compressDocumentFile(rawFile);
+        const mimeType = resolveSupportedDocMime(compressed.file);
+        totalOriginal += compressed.originalSize;
+        totalCompressed += compressed.compressedSize;
+        if (compressed.wasCompressed) anyCompressed = true;
+
+        const url = await uploadStudentDocumentFile(studentDocId, compressed.file);
+        localFileCacheRef.current.set(url, compressed.file);
         addedAttachments.push({
           key: selectedDocKey,
           label: matchedMeta ? matchedMeta.label : 'Supporting Document',
-          fileName: file.name,
+          fileName: compressed.file.name,
           url,
           mimeType,
           uploadedAt: new Date().toISOString(),
@@ -126,10 +121,13 @@ export const SectionOneVaultPanel: React.FC<SectionOneVaultPanelProps> = ({
       }
 
       onChangeChecklist(updated);
+      const savingsNote = anyCompressed
+        ? ` (${formatBytesReadable(totalOriginal)} → ${formatBytesReadable(totalCompressed)})`
+        : '';
       setStatusMsg(
         addedAttachments.length === 1
-          ? `Uploaded "${addedAttachments[0].fileName}" to student vault. Remember to save the record.`
-          : `Uploaded ${addedAttachments.length} files to student vault. Remember to save the record.`
+          ? `Uploaded "${addedAttachments[0].fileName}"${savingsNote} to student vault. Remember to save the record.`
+          : `Uploaded ${addedAttachments.length} files${savingsNote} to student vault. Remember to save the record.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to upload document.');

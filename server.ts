@@ -626,22 +626,33 @@ async function startServer() {
       }
 
       const { files } = req.body as {
-        files?: Array<{ mimeType?: string; base64?: string; fileName?: string }>;
+        files?: Array<{
+          mimeType?: string;
+          base64?: string;
+          fileName?: string;
+          sourceIndex?: number;
+          sourceFileName?: string;
+        }>;
       };
 
       const rawFiles = Array.isArray(files) ? files : [];
-      if (rawFiles.length < 1 || rawFiles.length > 15) {
+      if (rawFiles.length < 1 || rawFiles.length > 50) {
         res.status(400).json({ error: 'Please upload between 1 and 15 scanned documents for the student folder.' });
         return;
       }
 
       const folderParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-      const fileNames: string[] = [];
+      const sourceFilesMap = new Map<number, string>();
       let totalDecodedBytes = 0;
 
       for (let i = 0; i < rawFiles.length; i++) {
         const f = rawFiles[i];
+        const sourceIdx =
+          typeof f.sourceIndex === 'number' && Number.isInteger(f.sourceIndex) && f.sourceIndex >= 0
+            ? f.sourceIndex
+            : i;
         const safeName = String(f.fileName || `document_${i + 1}`).trim().slice(0, 140);
+        const safeSourceName = String(f.sourceFileName || safeName).trim().slice(0, 140);
         const mimeType = normalizeDocMime(String(f.mimeType || ''));
         if (!ALLOWED_DOC_MIMES.has(mimeType)) {
           res.status(400).json({
@@ -657,20 +668,32 @@ async function startServer() {
         const decodedBytes = Math.floor((cleanBase64.length * 3) / 4);
         if (!cleanBase64 || decodedBytes > 10 * 1024 * 1024) {
           res.status(400).json({
-            error: `File "${safeName}" is empty or exceeds the 10MB decoded limit.`,
+            error: `File "${safeName}" is empty or exceeds the 10MB extraction part limit.`,
           });
           return;
         }
         totalDecodedBytes += decodedBytes;
-        if (totalDecodedBytes > 40 * 1024 * 1024) {
+        if (totalDecodedBytes > 22 * 1024 * 1024) {
           res.status(400).json({
-            error: 'Total folder size exceeds the 40MB decoded payload limit. Please compress or split scans.',
+            error: 'Total folder AI payload exceeds 22MB. Please split oversized PDFs or analyze fewer files at once.',
           });
           return;
         }
 
-        fileNames.push(safeName);
-        folderParts.push({ text: `File [${i}]: ${safeName}` });
+        if (!sourceFilesMap.has(sourceIdx)) {
+          sourceFilesMap.set(sourceIdx, safeSourceName);
+        }
+        if (sourceFilesMap.size > 15) {
+          res.status(400).json({ error: 'Maximum of 15 source documents per student folder allowed.' });
+          return;
+        }
+
+        folderParts.push({
+          text:
+            safeName !== safeSourceName
+              ? `File [${sourceIdx}] (${safeSourceName} — ${safeName}):`
+              : `File [${sourceIdx}]: ${safeSourceName}`,
+        });
         folderParts.push({ inlineData: { mimeType, data: cleanBase64 } });
       }
 
@@ -683,9 +706,12 @@ async function startServer() {
         },
       });
 
+      const uniqueIndices = Array.from(sourceFilesMap.keys()).sort((a, b) => a - b);
+
       const prompt = [
         'You are digitizing a complete physical student folder for Global Institute of Studies (GIS), Malaysia from 1-15 scanned files (e.g. Borang Permohonan GIS/SR08/APP24, Offer Letter, Student MyKad, Parent/Guardian MyKad, Guarantor MyKad, Birth Certificate, SPM/PT3 slip, School Leaving Certificate, Co-curricular Cert, Payslip, Utility Bill, SSPN-i statement, or CIMB bank statement).',
-        'Extract BOTH the unified student profile AND a per-file classification in classifiedFiles for every File [0..N-1]:',
+        'Multi-page PDFs may be provided as multiple page images sharing the same File [index].',
+        `Extract BOTH the unified student profile AND a per-file classification in classifiedFiles for each unique File index (${uniqueIndices.join(', ')}):`,
         '1. Track & Programme:',
         '   - Set detectedTrack to "DIPLOMA" (MQA Diploma programmes, PTPTN, SPM >=3 credits) or "SKM" (JPK Sijil Kemahiran Malaysia, PTPK, Tahap 2/3, NOSS), or "" if unclear.',
         '   - Capture programmeHint (any course/programme name or code written on the form or offer letter), intakeSession, dateStart (YYYY-MM-DD), and existing studentId if printed.',
@@ -699,7 +725,7 @@ async function startServer() {
         '   - Summarize any obvious missing info or illegible scans in missingFieldsSummary.',
         '   - Never fabricate unseen values: return "" for unknown strings and 0 for unknown spmCredits.',
         '3. File Classification (classifiedFiles):',
-        '   - Return exactly one entry per File [0..N-1] with matching fileIndex.',
+        '   - Return one entry per unique File [index] with matching fileIndex.',
         '   - Choose category strictly from: applicationForm, passportPhotos3, studentIc3, parentIc2, guarantorIc2, birthCert2, academicCert2, schoolLeavingCert2, kokurikulumCert1, parentGuarantorPayslip1, utilityBillSkm1, sspnStatementDip1, cimbStatementPtpk1, cimbStatementPtptn1, or other.',
         '   - Map GIS/SR08/APP24 or Borang Permohonan / Offer Letter to applicationForm; CIMB statement on SKM/PTPK to cimbStatementPtpk1; CIMB/Bank Islam on Diploma/PTPTN to cimbStatementPtptn1; SSPN statement to sspnStatementDip1; TNB/water utility bill to utilityBillSkm1; salary slip/pengesahan pendapatan to parentGuarantorPayslip1.',
       ].join('\n');
@@ -743,14 +769,15 @@ async function startServer() {
         if (!item || typeof item !== 'object') continue;
         const rec = item as Record<string, unknown>;
         const idx = Number(rec.fileIndex);
-        if (!Number.isInteger(idx) || idx < 0 || idx >= fileNames.length) continue;
+        if (!Number.isInteger(idx) || !sourceFilesMap.has(idx)) continue;
         const rawCat = String(rec.category || '').trim();
         const category = FOLDER_DOC_CATEGORIES.has(rawCat) ? rawCat : 'other';
-        const suggestedLabel = String(rec.suggestedLabel || '').trim() || fileNames[idx];
+        const suggestedLabel = String(rec.suggestedLabel || '').trim() || (sourceFilesMap.get(idx) || '');
         classifiedByIndex.set(idx, { category, suggestedLabel });
       }
 
-      const classifiedFiles = fileNames.map((name, idx) => {
+      const classifiedFiles = uniqueIndices.map((idx) => {
+        const name = sourceFilesMap.get(idx) || `document_${idx + 1}`;
         const hit = classifiedByIndex.get(idx);
         return {
           fileIndex: idx,

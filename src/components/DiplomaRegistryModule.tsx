@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Printer, Search, Edit3, CheckCircle2, AlertCircle, Trash2 } from 'lucide-react';
 import { createDefaultDocumentChecklist, DIPLOMA_PROGRAMMES_SEED } from '../data/seedDefaults';
 import { addMonthsISO, formatRM, getMissingProfileFields, inferDobFromNric, inferGenderFromNric, isProfileActionNeeded } from '../lib/formatters';
@@ -30,6 +30,8 @@ interface DiplomaRegistryModuleProps {
   activeFeeSchedule?: FeeScheduleConfig;
   onRefresh: () => Promise<void>;
   onOpenDocument: (track: 'DIPLOMA', studentDocId: string, template: DocumentTemplateKey) => void;
+  initialEditDocId?: string;
+  onConsumeInitialEdit?: () => void;
 }
 
 const STATUS_OPTIONS: DiplomaAcademicStatus[] = [
@@ -49,6 +51,8 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   activeFeeSchedule,
   onRefresh,
   onOpenDocument,
+  initialEditDocId,
+  onConsumeInitialEdit,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -59,6 +63,20 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (!initialEditDocId) return;
+    const target = students.find((s) => s.id === initialEditDocId);
+    if (target) {
+      setIsNewRecord(false);
+      setErr('');
+      setEditing({
+        ...target,
+        documentChecklist: createDefaultDocumentChecklist(target.documentChecklist),
+      });
+      onConsumeInitialEdit?.();
+    }
+  }, [initialEditDocId, students, onConsumeInitialEdit]);
 
   const programmes = (activeFeeSchedule?.programmes as DiplomaProgrammeRule[] | undefined) || DIPLOMA_PROGRAMMES_SEED;
   const regFeeDefault = activeFeeSchedule?.registrationFee ?? 2000;

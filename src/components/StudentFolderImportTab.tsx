@@ -2,20 +2,29 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ExternalLink,
   FileCheck2,
   FileText,
   FolderUp,
   GraduationCap,
+  Link2,
   RefreshCw,
   Sparkles,
   Trash2,
   Upload,
+  UserCheck,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import {
   createDefaultDocumentChecklist,
   SECTION_I_CHECKLIST_ITEMS,
 } from '../data/seedDefaults';
+import {
+  compressDocumentFile,
+  formatBytesReadable,
+  MAX_RAW_UPLOAD_BYTES,
+} from '../lib/fileCompressor';
 import {
   addMonthsISO,
   computeAge,
@@ -24,10 +33,16 @@ import {
   inferGenderFromNric,
 } from '../lib/formatters';
 import {
+  canEditDiplomaCore,
+  canEditSkmCore,
+  canUploadSectionOneDocs,
+} from '../lib/rbac';
+import {
+  ExtractedStudentFolderData,
   FOLDER_DOC_CATEGORY_OPTIONS,
   FolderDocCategory,
   extractStudentFolderFromDocs,
-  fileToExtractPayload,
+  fileToFolderExtractPayloads,
   resolveSupportedDocMime,
 } from '../services/documentExtractService';
 import { matchDiplomaProgramme, matchSkmProgramme } from '../services/excelService';
@@ -54,10 +69,27 @@ import { countBatchEnrolled } from './SkmBatchCohortsPanel';
 interface FolderQueuedFile {
   localId: string;
   file: File;
+  originalSize: number;
+  compressedSize: number;
+  wasCompressed: boolean;
   mimeType: string;
   category: FolderDocCategory;
   suggestedLabel: string;
 }
+
+type MatchedExistingStudent =
+  | {
+      track: 'DIPLOMA';
+      student: DiplomaStudent;
+      matchReason: string;
+      confidenceLabel: string;
+    }
+  | {
+      track: 'SKM';
+      student: SkmTrainee;
+      matchReason: string;
+      confidenceLabel: string;
+    };
 
 interface StudentFolderImportTabProps {
   currentUser: UserAccount;
@@ -79,6 +111,7 @@ interface StudentFolderImportTabProps {
   canManageDipLoan: boolean;
   onRefresh: () => Promise<void>;
   onOpenDocument: (track: 'DIPLOMA' | 'SKM', studentDocId: string, template: DocumentTemplateKey) => void;
+  onOpenStudentProfile?: (track: 'DIPLOMA' | 'SKM', studentDocId: string) => void;
 }
 
 function generateFolderStudentId(track: 'DIPLOMA' | 'SKM', progCode: string): string {
@@ -94,10 +127,140 @@ function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+function normalizeIdentity(val: string | undefined): string {
+  return (val || '').replace(/[\s-]+/g, '').toUpperCase().trim();
+}
+
+function isEmptyOrPlaceholder(val: string | undefined): boolean {
+  const trimmed = (val || '').trim();
+  if (!trimmed) return true;
+  const upper = trimmed.toUpperCase();
+  return upper === 'PARENT / GUARDIAN' || upper === '-' || upper === 'N/A';
+}
+
+function findMatchingExistingStudent(
+  extracted: ExtractedStudentFolderData,
+  diplomaStudents: DiplomaStudent[],
+  skmTrainees: SkmTrainee[]
+): MatchedExistingStudent | null {
+  const normNric = normalizeIdentity(extracted.nricOrPassport);
+  const normSid = (extracted.studentId || '').trim().toUpperCase();
+  const normName = (extracted.fullName || '').trim().toUpperCase();
+
+  // Order search based on detectedTrack if available
+  const searchDiplomaFirst = extracted.detectedTrack !== 'SKM';
+
+  const checkDiplomaByNric = () =>
+    normNric.length >= 5
+      ? diplomaStudents.find((s) => normalizeIdentity(s.nricOrPassport) === normNric)
+      : undefined;
+  const checkSkmByNric = () =>
+    normNric.length >= 5
+      ? skmTrainees.find((t) => normalizeIdentity(t.nricOrPassport) === normNric)
+      : undefined;
+
+  // (a) Highest confidence: Normalized NRIC / Passport
+  if (searchDiplomaFirst) {
+    const dipNric = checkDiplomaByNric();
+    if (dipNric) {
+      return {
+        track: 'DIPLOMA',
+        student: dipNric,
+        matchReason: `NRIC / Passport (${dipNric.nricOrPassport})`,
+        confidenceLabel: 'Exact NRIC / Passport Match',
+      };
+    }
+    const skmNric = checkSkmByNric();
+    if (skmNric) {
+      return {
+        track: 'SKM',
+        student: skmNric,
+        matchReason: `NRIC / Passport (${skmNric.nricOrPassport})`,
+        confidenceLabel: 'Exact NRIC / Passport Match',
+      };
+    }
+  } else {
+    const skmNric = checkSkmByNric();
+    if (skmNric) {
+      return {
+        track: 'SKM',
+        student: skmNric,
+        matchReason: `NRIC / Passport (${skmNric.nricOrPassport})`,
+        confidenceLabel: 'Exact NRIC / Passport Match',
+      };
+    }
+    const dipNric = checkDiplomaByNric();
+    if (dipNric) {
+      return {
+        track: 'DIPLOMA',
+        student: dipNric,
+        matchReason: `NRIC / Passport (${dipNric.nricOrPassport})`,
+        confidenceLabel: 'Exact NRIC / Passport Match',
+      };
+    }
+  }
+
+  // (b) Exact Student ID (case-insensitive)
+  if (normSid) {
+    const dipSid = diplomaStudents.find((s) => s.studentId.trim().toUpperCase() === normSid);
+    const skmSid = skmTrainees.find((t) => t.studentId.trim().toUpperCase() === normSid);
+    if (searchDiplomaFirst && dipSid) {
+      return {
+        track: 'DIPLOMA',
+        student: dipSid,
+        matchReason: `Student ID (${dipSid.studentId})`,
+        confidenceLabel: 'Exact Student ID Match',
+      };
+    }
+    if (skmSid) {
+      return {
+        track: 'SKM',
+        student: skmSid,
+        matchReason: `Student ID (${skmSid.studentId})`,
+        confidenceLabel: 'Exact Student ID Match',
+      };
+    }
+    if (dipSid) {
+      return {
+        track: 'DIPLOMA',
+        student: dipSid,
+        matchReason: `Student ID (${dipSid.studentId})`,
+        confidenceLabel: 'Exact Student ID Match',
+      };
+    }
+  }
+
+  // (c) Exact Full Name (uppercase trimmed)
+  if (normName.length >= 3) {
+    const dipName = diplomaStudents.find((s) => s.fullName.trim().toUpperCase() === normName);
+    const skmName = skmTrainees.find((t) => t.fullName.trim().toUpperCase() === normName);
+    if (searchDiplomaFirst && dipName) {
+      return {
+        track: 'DIPLOMA',
+        student: dipName,
+        matchReason: `Full Name (${dipName.fullName})`,
+        confidenceLabel: 'Exact Name Match',
+      };
+    }
+    if (skmName) {
+      return {
+        track: 'SKM',
+        student: skmName,
+        matchReason: `Full Name (${skmName.fullName})`,
+        confidenceLabel: 'Exact Name Match',
+      };
+    }
+    if (dipName) {
+      return {
+        track: 'DIPLOMA',
+        student: dipName,
+        matchReason: `Full Name (${dipName.fullName})`,
+        confidenceLabel: 'Exact Name Match',
+      };
+    }
+  }
+
+  return null;
 }
 
 export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
@@ -120,6 +283,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
   canManageDipLoan,
   onRefresh,
   onOpenDocument,
+  onOpenStudentProfile,
 }) => {
   const ppCandidates = staffUsers
     .filter((u) => u.status === 'ACTIVE' && (u.role === 'PP' || u.role === 'SKM_COORDINATOR'))
@@ -130,6 +294,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
   const [queuedFiles, setQueuedFiles] = useState<FolderQueuedFile[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [compressing, setCompressing] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzedOnce, setAnalyzedOnce] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -138,7 +303,12 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
   const [aiSummaryMsg, setAiSummaryMsg] = useState('');
   const [missingNotice, setMissingNotice] = useState('');
 
-  // Extracted & Editable Student Review State
+  // Auto-matched existing student state
+  const [lastExtracted, setLastExtracted] = useState<ExtractedStudentFolderData | null>(null);
+  const [matchedExisting, setMatchedExisting] = useState<MatchedExistingStudent | null>(null);
+  const [matchDismissed, setMatchDismissed] = useState(false);
+
+  // Extracted & Editable Student Review State (for creating new student)
   const [track, setTrack] = useState<'DIPLOMA' | 'SKM'>(canRegisterDiploma ? 'DIPLOMA' : 'SKM');
   const [studentId, setStudentId] = useState(() =>
     generateFolderStudentId(
@@ -190,6 +360,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
   const [ptpkStatus, setPtpkStatus] = useState<'PTPK' | 'CASH'>('PTPK');
 
   const [savedBanner, setSavedBanner] = useState<{
+    mode: 'NEW' | 'ATTACHED';
     track: 'DIPLOMA' | 'SKM';
     docId: string;
     studentId: string;
@@ -197,6 +368,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
     isLoanFunding: boolean;
     archivedCount: number;
     checkedCount: number;
+    filledFields: string[];
   } | null>(null);
 
   const selectedDipProg = dipProgrammes.find((p) => p.shortCode === dipProgCode) || null;
@@ -210,10 +382,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
   );
   const applicantAge = computeAge(dob, nricOrPassport);
 
-  const applyProgrammeMatching = (
-    targetTrack: 'DIPLOMA' | 'SKM',
-    hint: string
-  ) => {
+  const applyProgrammeMatching = (targetTrack: 'DIPLOMA' | 'SKM', hint: string) => {
     if (targetTrack === 'DIPLOMA') {
       const m = matchDiplomaProgramme('', hint, dipProgrammes);
       if (m.prog) {
@@ -242,20 +411,21 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
   const runFolderAnalysis = async (filesToAnalyze: FolderQueuedFile[]) => {
     if (filesToAnalyze.length === 0) return;
 
-    const totalSize = filesToAnalyze.reduce((sum, item) => sum + item.file.size, 0);
-    if (totalSize > 40 * 1024 * 1024) {
-      setErrorMsg('Total folder size exceeds 40MB. Please remove or compress oversized scans.');
-      return;
-    }
-
     setAnalyzing(true);
     setErrorMsg('');
     setAiSummaryMsg('');
     setMissingNotice('');
 
     try {
-      const payloads = await Promise.all(filesToAnalyze.map((q) => fileToExtractPayload(q.file)));
-      const extracted = await extractStudentFolderFromDocs(payloads);
+      setUploadProgressText('Preparing compressed scans for Gemini AI...');
+      const nestedPayloads = await Promise.all(
+        filesToAnalyze.map((q, idx) => fileToFolderExtractPayloads(q.file, idx, 6))
+      );
+      const flatPayloads = nestedPayloads.flat();
+      setUploadProgressText('Analyzing folder documents with Gemini AI...');
+
+      const extracted = await extractStudentFolderFromDocs(flatPayloads, filesToAnalyze.length);
+      setLastExtracted(extracted);
 
       // Update file classifications
       setQueuedFiles((prev) =>
@@ -269,6 +439,11 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           };
         })
       );
+
+      // Auto-match existing student by NRIC, Student ID, or Full Name
+      const existingMatch = findMatchingExistingStudent(extracted, diplomaStudents, skmTrainees);
+      setMatchedExisting(existingMatch);
+      setMatchDismissed(false);
 
       // Resolve target track respecting RBAC
       let nextTrack: 'DIPLOMA' | 'SKM' = track;
@@ -372,9 +547,9 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
       setAnalyzedOnce(true);
       setAiSummaryMsg(
-        `AI analyzed ${filesToAnalyze.length} document(s), classified ${checklistHits} Section I checklist item(s), and populated the review form.${
-          trackPermissionNote ? ` ${trackPermissionNote}` : ''
-        }`
+        `AI analyzed ${filesToAnalyze.length} document(s), classified ${checklistHits} Section I checklist item(s)${
+          existingMatch ? `, and matched existing student ${existingMatch.student.fullName}` : ' and populated the intake form'
+        }.${trackPermissionNote ? ` ${trackPermissionNote}` : ''}`
       );
       if (extracted.missingFieldsSummary) {
         setMissingNotice(extracted.missingFieldsSummary);
@@ -383,6 +558,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'Failed to analyze student folder.');
     } finally {
       setAnalyzing(false);
+      setUploadProgressText('');
     }
   };
 
@@ -390,43 +566,49 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
     setErrorMsg('');
     if (incoming.length === 0) return;
 
+    setCompressing(true);
     const merged: FolderQueuedFile[] = [...queuedFiles];
-    for (const file of incoming) {
-      if (merged.length >= 15) {
-        setErrorMsg('Maximum of 15 files per student folder allowed.');
-        break;
+
+    try {
+      for (const rawFile of incoming) {
+        if (merged.length >= 15) {
+          setErrorMsg('Maximum of 15 files per student folder allowed.');
+          break;
+        }
+        if (rawFile.size > MAX_RAW_UPLOAD_BYTES) {
+          setErrorMsg(`File "${rawFile.name}" exceeds the 50MB limit and was skipped.`);
+          continue;
+        }
+        try {
+          const compressed = await compressDocumentFile(rawFile);
+          const mimeType = resolveSupportedDocMime(compressed.file);
+          const dup = merged.some(
+            (m) =>
+              (m.file.name === compressed.file.name || m.file.name === rawFile.name) &&
+              m.originalSize === compressed.originalSize
+          );
+          if (dup) continue;
+
+          merged.push({
+            localId: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            file: compressed.file,
+            originalSize: compressed.originalSize,
+            compressedSize: compressed.compressedSize,
+            wasCompressed: compressed.wasCompressed,
+            mimeType,
+            category: 'other',
+            suggestedLabel: rawFile.name.replace(/\.[^.]+$/, ''),
+          });
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : `Failed to process "${rawFile.name}".`);
+        }
       }
-      let mimeType = '';
-      try {
-        mimeType = resolveSupportedDocMime(file);
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : `Unsupported file ${file.name}`);
-        continue;
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        setErrorMsg(`File "${file.name}" exceeds the 10MB limit and was skipped.`);
-        continue;
-      }
-      const dup = merged.some(
-        (m) => m.file.name === file.name && m.file.size === file.size
-      );
-      if (dup) continue;
-      merged.push({
-        localId: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        file,
-        mimeType,
-        category: 'other',
-        suggestedLabel: file.name.replace(/\.[^.]+$/, ''),
-      });
+
+      setQueuedFiles(merged);
+    } finally {
+      setCompressing(false);
     }
 
-    const totalSize = merged.reduce((s, m) => s + m.file.size, 0);
-    if (totalSize > 40 * 1024 * 1024) {
-      setErrorMsg('Total folder payload exceeds 40MB. Please remove or compress large files.');
-      return;
-    }
-
-    setQueuedFiles(merged);
     if (!analyzedOnce && merged.length > 0) {
       await runFolderAnalysis(merged);
     }
@@ -466,6 +648,9 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
     setAiSummaryMsg('');
     setMissingNotice('');
     setErrorMsg('');
+    setLastExtracted(null);
+    setMatchedExisting(null);
+    setMatchDismissed(false);
     setFullName('');
     setNricOrPassport('');
     setDob('');
@@ -484,11 +669,349 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
     setOkuStatus('NO');
     setOkuDetails('');
     setStudentId(
-      generateFolderStudentId(
-        track,
-        track === 'DIPLOMA' ? dipProgCode : skmProgCode
-      )
+      generateFolderStudentId(track, track === 'DIPLOMA' ? dipProgCode : skmProgCode)
     );
+  };
+
+  const uploadQueuedFilesForDoc = async (
+    docId: string,
+    startingChecklist = createDefaultDocumentChecklist()
+  ): Promise<{
+    checklist: ReturnType<typeof createDefaultDocumentChecklist>;
+    newAttachments: StudentDocumentAttachment[];
+    checkedCount: number;
+  }> => {
+    const checklist = createDefaultDocumentChecklist(startingChecklist);
+    const mergedAttachments = [...checklist.attachments];
+    const newAttachments: StudentDocumentAttachment[] = [];
+
+    for (let i = 0; i < queuedFiles.length; i++) {
+      const item = queuedFiles[i];
+      setUploadProgressText(
+        `Uploading file ${i + 1} of ${queuedFiles.length}: ${item.file.name} (${formatBytesReadable(item.compressedSize)})...`
+      );
+      const url = await uploadStudentDocumentFile(docId, item.file);
+
+      const isChecklistKey = item.category !== 'applicationForm' && item.category !== 'other';
+      const checklistKey: DocumentChecklistKey | 'OTHER' = isChecklistKey
+        ? (item.category as DocumentChecklistKey)
+        : 'OTHER';
+
+      if (isChecklistKey) {
+        checklist[item.category as DocumentChecklistKey] = true;
+      }
+
+      const metaLabel = FOLDER_DOC_CATEGORY_OPTIONS.find((o) => o.value === item.category)?.label;
+      const att: StudentDocumentAttachment = {
+        key: checklistKey,
+        label:
+          item.category === 'applicationForm'
+            ? 'Application Form / Offer Letter (GIS/SR08/APP24)'
+            : item.suggestedLabel.trim() || metaLabel || item.file.name,
+        fileName: item.file.name,
+        url,
+        mimeType: item.mimeType,
+        uploadedAt: new Date().toISOString(),
+        uploadedBy: currentUser.email,
+      };
+      mergedAttachments.push(att);
+      newAttachments.push(att);
+    }
+
+    checklist.attachments = mergedAttachments;
+    const checkedCount = SECTION_I_CHECKLIST_ITEMS.filter((i) => checklist[i.key]).length;
+    return { checklist, newAttachments, checkedCount };
+  };
+
+  const handleAttachToExisting = async () => {
+    if (!matchedExisting) return;
+    setErrorMsg('');
+
+    if (queuedFiles.length === 0) {
+      setErrorMsg('No scanned files queued to attach.');
+      return;
+    }
+
+    const existingChecklist = createDefaultDocumentChecklist(matchedExisting.student.documentChecklist);
+    if (existingChecklist.attachments.length + queuedFiles.length > 30) {
+      setErrorMsg(
+        `Attachment limit (30 files) would be exceeded (${existingChecklist.attachments.length} already archived + ${queuedFiles.length} new). Please remove extra files before attaching.`
+      );
+      return;
+    }
+
+    const canUploadDocs = canUploadSectionOneDocs(currentUser.role);
+    if (!canUploadDocs) {
+      setErrorMsg('Your current role does not have permission to attach Section I documents.');
+      return;
+    }
+
+    const src = lastExtracted;
+    const filledFields: string[] = [];
+
+    if (matchedExisting.track === 'DIPLOMA') {
+      const existing = matchedExisting.student;
+      const isFullDipAdmin = canEditDiplomaCore(currentUser.role);
+      const canFrontDip = currentUser.role === 'FRONT_OFFICE';
+
+      if (!isFullDipAdmin && !canFrontDip) {
+        setErrorMsg('Your role cannot update Diploma student records.');
+        return;
+      }
+      if (!isFullDipAdmin && existing.academicStatus === 'QUIT') {
+        setErrorMsg('Only Diploma Admin or Master Admin can update a QUIT student profile.');
+        return;
+      }
+
+      setSaving(true);
+      try {
+        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(
+          existing.id,
+          existingChecklist
+        );
+        setUploadProgressText(`Updating Diploma profile for ${existing.fullName}...`);
+
+        const nextGuardian = { ...existing.guardian };
+        let nextDob = existing.dob;
+        let nextGender = existing.gender;
+        let nextNationality = existing.nationality;
+        let nextRace = existing.race;
+        let nextReligion = existing.religion;
+        let nextPhone = existing.phone;
+        let nextEmail = existing.email;
+        let nextAddress = existing.homeAddress;
+        let nextSpmCredits = existing.spmCredits;
+
+        if (src) {
+          if (isEmptyOrPlaceholder(existing.dob) && src.dob) {
+            nextDob = src.dob;
+            filledFields.push('Date of Birth');
+          }
+          if (!existing.gender && src.gender) {
+            nextGender = src.gender;
+            filledFields.push('Gender');
+          }
+          if (isEmptyOrPlaceholder(existing.nationality) && src.nationality) {
+            nextNationality = src.nationality;
+            filledFields.push('Nationality');
+          }
+          if (isEmptyOrPlaceholder(existing.race) && src.race) {
+            nextRace = src.race;
+            filledFields.push('Race');
+          }
+          if (isEmptyOrPlaceholder(existing.religion) && src.religion) {
+            nextReligion = src.religion;
+            filledFields.push('Religion');
+          }
+          if (isEmptyOrPlaceholder(existing.phone) && src.phone) {
+            nextPhone = src.phone.slice(0, 40);
+            filledFields.push('Phone');
+          }
+          if (isEmptyOrPlaceholder(existing.email) && src.email) {
+            nextEmail = src.email;
+            filledFields.push('Email');
+          }
+          if (isEmptyOrPlaceholder(existing.homeAddress) && src.homeAddress) {
+            nextAddress = src.homeAddress;
+            filledFields.push('Home Address');
+          }
+          if (isEmptyOrPlaceholder(existing.guardian.name) && src.guardianName) {
+            nextGuardian.name = src.guardianName.toUpperCase();
+            filledFields.push('Guardian Name');
+          }
+          if (isEmptyOrPlaceholder(existing.guardian.nric) && src.guardianNric) {
+            nextGuardian.nric = src.guardianNric;
+            filledFields.push('Guardian NRIC');
+          }
+          if (isEmptyOrPlaceholder(existing.guardian.phone) && src.guardianPhone) {
+            nextGuardian.phone = src.guardianPhone.slice(0, 40);
+            filledFields.push('Guardian Phone');
+          }
+          if (isEmptyOrPlaceholder(existing.guardian.address) && (src.guardianAddress || src.homeAddress)) {
+            nextGuardian.address = src.guardianAddress || src.homeAddress;
+            filledFields.push('Guardian Address');
+          }
+          if (isFullDipAdmin && existing.spmCredits <= 3 && src.spmCredits > existing.spmCredits) {
+            nextSpmCredits = src.spmCredits;
+            filledFields.push(`SPM Credits (${src.spmCredits})`);
+          }
+        }
+
+        const updatedRecord: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> = {
+          ...existing,
+          dob: nextDob,
+          gender: nextGender,
+          nationality: nextNationality,
+          race: nextRace,
+          religion: nextReligion,
+          phone: nextPhone,
+          email: nextEmail,
+          homeAddress: nextAddress,
+          spmCredits: nextSpmCredits,
+          guardian: nextGuardian,
+          documentChecklist: checklist,
+        };
+
+        await upsertDiplomaStudent(updatedRecord, false);
+        await logAuditAction({
+          actorUid: currentUser.uid,
+          actorEmail: currentUser.email,
+          actorRole: currentUser.role,
+          action: 'ATTACH_SCANNED_DOCS_TO_EXISTING',
+          targetCollection: 'students_diploma',
+          targetId: existing.id,
+          summary: `Attached ${newAttachments.length} scanned doc(s) to existing Diploma student ${existing.studentId} (${existing.fullName})${
+            filledFields.length > 0 ? `; auto-filled: ${filledFields.join(', ')}` : ''
+          }.`,
+        });
+
+        setSavedBanner({
+          mode: 'ATTACHED',
+          track: 'DIPLOMA',
+          docId: existing.id,
+          studentId: existing.studentId,
+          fullName: existing.fullName,
+          isLoanFunding: existing.fundingMode === 'PTPTN',
+          archivedCount: newAttachments.length,
+          checkedCount,
+          filledFields,
+        });
+        resetWorkspace();
+        await onRefresh();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to attach files to existing Diploma profile.');
+      } finally {
+        setSaving(false);
+        setUploadProgressText('');
+      }
+    } else {
+      const existing = matchedExisting.student;
+      const isFullSkmAdmin = canEditSkmCore(currentUser.role);
+      const isFrontSkm = currentUser.role === 'FRONT_OFFICE';
+      const isCoordSkm = currentUser.role === 'SKM_COORDINATOR';
+
+      if (!isFullSkmAdmin && !isFrontSkm && !isCoordSkm) {
+        setErrorMsg('Your role cannot update SKM trainee records.');
+        return;
+      }
+      if (!isFullSkmAdmin && existing.trainingStatus === 'QUIT') {
+        setErrorMsg('Only SKM Admin or Master Admin can update a QUIT trainee profile.');
+        return;
+      }
+
+      setSaving(true);
+      try {
+        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(
+          existing.id,
+          existingChecklist
+        );
+        setUploadProgressText(`Updating SKM profile for ${existing.fullName}...`);
+
+        const nextGuardian = { ...existing.guardian };
+        let nextDob = existing.dob;
+        let nextGender = existing.gender;
+        let nextRace = existing.race;
+        let nextPhone = existing.phone;
+        let nextEmail = existing.email;
+        let nextAddress = existing.homeAddress;
+        let nextAcademicQual = existing.academicQual;
+
+        // SKM Coordinator firestore.rules limit updates to coordinator keys + documentChecklist
+        const canEditContactFields = isFullSkmAdmin || isFrontSkm;
+
+        if (src && canEditContactFields) {
+          if (isEmptyOrPlaceholder(existing.dob) && src.dob) {
+            nextDob = src.dob;
+            filledFields.push('Date of Birth');
+          }
+          if (!existing.gender && src.gender) {
+            nextGender = src.gender;
+            filledFields.push('Gender');
+          }
+          if (isEmptyOrPlaceholder(existing.race) && src.race) {
+            nextRace = src.race;
+            filledFields.push('Race');
+          }
+          if (isEmptyOrPlaceholder(existing.phone) && src.phone) {
+            nextPhone = src.phone.slice(0, 40);
+            filledFields.push('Phone');
+          }
+          if (isEmptyOrPlaceholder(existing.email) && src.email) {
+            nextEmail = src.email;
+            filledFields.push('Email');
+          }
+          if (isEmptyOrPlaceholder(existing.homeAddress) && src.homeAddress) {
+            nextAddress = src.homeAddress;
+            filledFields.push('Home Address');
+          }
+          if (isEmptyOrPlaceholder(existing.guardian.name) && src.guardianName) {
+            nextGuardian.name = src.guardianName.toUpperCase();
+            filledFields.push('Guardian Name');
+          }
+          if (isEmptyOrPlaceholder(existing.guardian.nric) && src.guardianNric) {
+            nextGuardian.nric = src.guardianNric;
+            filledFields.push('Guardian NRIC');
+          }
+          if (isEmptyOrPlaceholder(existing.guardian.phone) && src.guardianPhone) {
+            nextGuardian.phone = src.guardianPhone.slice(0, 40);
+            filledFields.push('Guardian Phone');
+          }
+          if (isEmptyOrPlaceholder(existing.guardian.address) && (src.guardianAddress || src.homeAddress)) {
+            nextGuardian.address = src.guardianAddress || src.homeAddress;
+            filledFields.push('Guardian Address');
+          }
+          if (isFullSkmAdmin && isEmptyOrPlaceholder(existing.academicQual) && src.academicQual) {
+            nextAcademicQual = src.academicQual;
+            filledFields.push('Academic Qualification');
+          }
+        }
+
+        const updatedRecord: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
+          ...existing,
+          dob: nextDob,
+          gender: nextGender,
+          race: nextRace,
+          academicQual: nextAcademicQual,
+          phone: nextPhone,
+          email: nextEmail,
+          homeAddress: nextAddress,
+          guardian: nextGuardian,
+          documentChecklist: checklist,
+        };
+
+        await upsertSkmTrainee(updatedRecord, false);
+        await logAuditAction({
+          actorUid: currentUser.uid,
+          actorEmail: currentUser.email,
+          actorRole: currentUser.role,
+          action: 'ATTACH_SCANNED_DOCS_TO_EXISTING',
+          targetCollection: 'students_skm',
+          targetId: existing.id,
+          summary: `Attached ${newAttachments.length} scanned doc(s) to existing SKM trainee ${existing.studentId} (${existing.fullName})${
+            filledFields.length > 0 ? `; auto-filled: ${filledFields.join(', ')}` : ''
+          }.`,
+        });
+
+        setSavedBanner({
+          mode: 'ATTACHED',
+          track: 'SKM',
+          docId: existing.id,
+          studentId: existing.studentId,
+          fullName: existing.fullName,
+          isLoanFunding: existing.ptpkStatus === 'PTPK',
+          archivedCount: newAttachments.length,
+          checkedCount,
+          filledFields,
+        });
+        resetWorkspace();
+        await onRefresh();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to attach files to existing SKM profile.');
+      } finally {
+        setSaving(false);
+        setUploadProgressText('');
+      }
+    }
   };
 
   const handleSaveAndArchive = async (e: React.FormEvent) => {
@@ -531,43 +1054,10 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
       setSaving(true);
       try {
-        // 1. Upload all scanned files into Firebase Storage student_docs/{docId}/
-        const checklist = createDefaultDocumentChecklist();
-        const uploadedAttachments: StudentDocumentAttachment[] = [];
-
-        for (let i = 0; i < queuedFiles.length; i++) {
-          const item = queuedFiles[i];
-          setUploadProgressText(`Archiving file ${i + 1} of ${queuedFiles.length}: ${item.file.name}...`);
-          const url = await uploadStudentDocumentFile(docId, item.file);
-
-          const isChecklistKey = item.category !== 'applicationForm' && item.category !== 'other';
-          const checklistKey: DocumentChecklistKey | 'OTHER' = isChecklistKey
-            ? (item.category as DocumentChecklistKey)
-            : 'OTHER';
-
-          if (isChecklistKey) {
-            checklist[item.category as DocumentChecklistKey] = true;
-          }
-
-          const metaLabel = FOLDER_DOC_CATEGORY_OPTIONS.find((o) => o.value === item.category)?.label;
-          uploadedAttachments.push({
-            key: checklistKey,
-            label:
-              item.category === 'applicationForm'
-                ? 'Application Form / Offer Letter (GIS/SR08/APP24)'
-                : item.suggestedLabel.trim() || metaLabel || item.file.name,
-            fileName: item.file.name,
-            url,
-            mimeType: item.mimeType,
-            uploadedAt: new Date().toISOString(),
-            uploadedBy: currentUser.email,
-          });
-        }
-        checklist.attachments = uploadedAttachments;
+        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId);
         setUploadProgressText('Saving Diploma student record to Firestore...');
 
         const isUnassigned = !selectedDipProg;
-        const checkedCount = SECTION_I_CHECKLIST_ITEMS.filter((i) => checklist[i.key]).length;
 
         const record: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> = {
           id: docId,
@@ -650,17 +1140,19 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           action: 'IMPORT_STUDENT_FROM_SCANS',
           targetCollection: 'students_diploma',
           targetId: docId,
-          summary: `Imported Diploma student ${sid} (${cleanName}) from ${uploadedAttachments.length} scanned folder files (${checkedCount} Section I items checked).`,
+          summary: `Imported Diploma student ${sid} (${cleanName}) from ${newAttachments.length} scanned folder files (${checkedCount} Section I items checked).`,
         });
 
         setSavedBanner({
+          mode: 'NEW',
           track: 'DIPLOMA',
           docId,
           studentId: sid,
           fullName: cleanName,
           isLoanFunding: dipFundingMode === 'PTPTN',
-          archivedCount: uploadedAttachments.length,
+          archivedCount: newAttachments.length,
           checkedCount,
+          filledFields: [],
         });
         resetWorkspace();
         await onRefresh();
@@ -697,42 +1189,10 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
       setSaving(true);
       try {
-        const checklist = createDefaultDocumentChecklist();
-        const uploadedAttachments: StudentDocumentAttachment[] = [];
-
-        for (let i = 0; i < queuedFiles.length; i++) {
-          const item = queuedFiles[i];
-          setUploadProgressText(`Archiving file ${i + 1} of ${queuedFiles.length}: ${item.file.name}...`);
-          const url = await uploadStudentDocumentFile(docId, item.file);
-
-          const isChecklistKey = item.category !== 'applicationForm' && item.category !== 'other';
-          const checklistKey: DocumentChecklistKey | 'OTHER' = isChecklistKey
-            ? (item.category as DocumentChecklistKey)
-            : 'OTHER';
-
-          if (isChecklistKey) {
-            checklist[item.category as DocumentChecklistKey] = true;
-          }
-
-          const metaLabel = FOLDER_DOC_CATEGORY_OPTIONS.find((o) => o.value === item.category)?.label;
-          uploadedAttachments.push({
-            key: checklistKey,
-            label:
-              item.category === 'applicationForm'
-                ? 'Application Form / Offer Letter (GIS/SR08/APP24)'
-                : item.suggestedLabel.trim() || metaLabel || item.file.name,
-            fileName: item.file.name,
-            url,
-            mimeType: item.mimeType,
-            uploadedAt: new Date().toISOString(),
-            uploadedBy: currentUser.email,
-          });
-        }
-        checklist.attachments = uploadedAttachments;
+        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId);
         setUploadProgressText('Saving SKM trainee record to Firestore...');
 
         const isUnassigned = !selectedSkmProg;
-        const checkedCount = SECTION_I_CHECKLIST_ITEMS.filter((i) => checklist[i.key]).length;
         const cleanMyspike = myspikeId.trim();
         const parsedYear = Number(skmDateStart.slice(0, 4));
         const derivedIntakeYear =
@@ -825,17 +1285,19 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           action: 'IMPORT_STUDENT_FROM_SCANS',
           targetCollection: 'students_skm',
           targetId: docId,
-          summary: `Imported SKM trainee ${sid} (${cleanName}) from ${uploadedAttachments.length} scanned folder files (${checkedCount} Section I items checked).`,
+          summary: `Imported SKM trainee ${sid} (${cleanName}) from ${newAttachments.length} scanned folder files (${checkedCount} Section I items checked).`,
         });
 
         setSavedBanner({
+          mode: 'NEW',
           track: 'SKM',
           docId,
           studentId: sid,
           fullName: cleanName,
           isLoanFunding: ptpkStatus === 'PTPK',
-          archivedCount: uploadedAttachments.length,
+          archivedCount: newAttachments.length,
           checkedCount,
+          filledFields: [],
         });
         resetWorkspace();
         await onRefresh();
@@ -854,20 +1316,40 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       .map((f) => f.category)
   ).size;
 
+  const totalOriginalBytes = queuedFiles.reduce((sum, f) => sum + f.originalSize, 0);
+  const totalCompressedBytes = queuedFiles.reduce((sum, f) => sum + f.compressedSize, 0);
+  const hasCompressionSavings = totalCompressedBytes < totalOriginalBytes;
+
+  const activeMatch = matchedExisting && !matchDismissed ? matchedExisting : null;
+  const matchedExistingChecklist = activeMatch
+    ? createDefaultDocumentChecklist(activeMatch.student.documentChecklist)
+    : null;
+  const matchedExistingCheckedCount = matchedExistingChecklist
+    ? SECTION_I_CHECKLIST_ITEMS.filter((i) => matchedExistingChecklist[i.key]).length
+    : 0;
+
   return (
     <div className="space-y-5">
       {savedBanner && (
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg space-y-3">
           <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs text-emerald-950">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>
-                Digitized &amp; archived <strong>{savedBanner.fullName}</strong> (
-                <span className="font-mono">{savedBanner.studentId}</span>) into{' '}
-                <strong>{savedBanner.track}</strong> registry —{' '}
-                <strong>{savedBanner.archivedCount}</strong> file(s) archived online &amp;{' '}
-                <strong>{savedBanner.checkedCount}/13</strong> Section I items ticked.
-              </span>
+            <div className="space-y-1 text-xs text-emerald-950">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  {savedBanner.mode === 'ATTACHED' ? 'Attached & archived' : 'Digitized & archived'}{' '}
+                  <strong>{savedBanner.archivedCount}</strong> file(s) onto{' '}
+                  <strong>{savedBanner.fullName}</strong> (
+                  <span className="font-mono">{savedBanner.studentId}</span>,{' '}
+                  <strong>{savedBanner.track}</strong>) —{' '}
+                  <strong>{savedBanner.checkedCount}/13</strong> Section I items checked.
+                </span>
+              </div>
+              {savedBanner.filledFields.length > 0 && (
+                <div className="pl-6 text-[11px] text-emerald-900">
+                  <strong>Auto-filled blank fields:</strong> {savedBanner.filledFields.join(', ')}
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -878,6 +1360,15 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenStudentProfile && (
+              <button
+                type="button"
+                onClick={() => onOpenStudentProfile(savedBanner.track, savedBanner.docId)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded hover:bg-emerald-800 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Open Updated Student Record
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -939,7 +1430,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
                 Scan Student Physical Folder (AI Import &amp; Online Archive)
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
-                Drop up to 15 scanned PDF/JPG/PNG/WEBP files for a single student (Borang Permohonan GIS/SR08/APP24, Offer Letter, MyKad, Parent IC, Birth Cert, SPM slip, CIMB/SSPN, Utility Bill) to auto-extract profile data, classify Section I items, and archive everything online.
+                Drop up to 15 scanned PDF/JPG/PNG/WEBP files for a student (up to 50 MB raw — phone photos auto-compress and large PDFs auto-rasterize for AI). Automatically matches existing students or registers new ones.
               </p>
             </div>
           </div>
@@ -948,16 +1439,22 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                disabled={analyzing || saving}
+                disabled={compressing || analyzing || saving}
                 onClick={() => runFolderAnalysis(queuedFiles)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{analyzing ? 'Analyzing Folder...' : analyzedOnce ? 'Re-Analyze with AI' : 'Analyze Folder with AI'}</span>
+                <span>
+                  {analyzing
+                    ? 'Analyzing Folder...'
+                    : analyzedOnce
+                      ? 'Re-Analyze with AI'
+                      : 'Analyze Folder with AI'}
+                </span>
               </button>
               <button
                 type="button"
-                disabled={analyzing || saving}
+                disabled={compressing || analyzing || saving}
                 onClick={resetWorkspace}
                 className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
               >
@@ -980,12 +1477,14 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         >
           <Upload className="w-6 h-6 text-slate-500 mx-auto mb-2" />
           <div className="text-xs font-medium text-slate-900">
-            {analyzing
-              ? `Reading & classifying ${queuedFiles.length} file(s) with Gemini AI...`
-              : 'Drag & drop 1–15 scanned student folder documents here, or click to browse'}
+            {compressing
+              ? 'Compressing & optimizing scanned documents...'
+              : analyzing
+                ? uploadProgressText || `Reading & classifying ${queuedFiles.length} file(s) with Gemini AI...`
+                : 'Drag & drop 1–15 scanned student folder documents here, or click to browse'}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
-            Supports PDF, JPG, PNG, WEBP · Max 10MB per file · 40MB total per folder
+            Supports PDF (up to 35 MB) and JPG / PNG / WEBP (up to 50 MB raw · auto-compressed for sharp OCR &amp; fast archiving)
           </div>
           <label className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer">
             <Upload className="w-3.5 h-3.5" />
@@ -994,7 +1493,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
               type="file"
               multiple
               accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
-              disabled={analyzing || saving}
+              disabled={compressing || analyzing || saving}
               onChange={handleFileInputChange}
               className="hidden"
             />
@@ -1031,9 +1530,14 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
               <div className="font-semibold text-slate-900 flex items-center gap-1.5">
                 <FileCheck2 className="w-4 h-4 text-slate-700" />
                 <span>Folder Documents ({queuedFiles.length}/15 files attached)</span>
+                {hasCompressionSavings && (
+                  <span className="font-mono text-[11px] font-medium text-emerald-700">
+                    ({formatBytesReadable(totalOriginalBytes)} &rarr; {formatBytesReadable(totalCompressedBytes)})
+                  </span>
+                )}
               </div>
               <span className="text-[11px] font-mono text-emerald-800">
-                {checkedCategoryCount} Section I checklist box(es) will auto-tick on save
+                {checkedCategoryCount} Section I checklist box(es) will auto-tick
               </span>
             </div>
 
@@ -1041,7 +1545,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="bg-white border-b border-slate-200 text-left text-slate-600">
-                    <th className="py-2 px-3">File Name &amp; Size</th>
+                    <th className="py-2 px-3">File Name &amp; Compressed Size</th>
                     <th className="py-2 px-3 w-72">Section I Category (Override if Needed)</th>
                     <th className="py-2 px-3">Vault Label</th>
                     <th className="py-2 px-3 w-14 text-right">Remove</th>
@@ -1054,8 +1558,15 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
                         <div className="font-mono font-medium text-slate-900 truncate max-w-xs">
                           {item.file.name}
                         </div>
-                        <div className="text-[11px] text-slate-500">
-                          {formatFileSize(item.file.size)} · {item.mimeType}
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {item.wasCompressed ? (
+                            <span className="text-emerald-700 font-medium">
+                              {formatBytesReadable(item.originalSize)} &rarr; {formatBytesReadable(item.compressedSize)}
+                            </span>
+                          ) : (
+                            <span>{formatBytesReadable(item.compressedSize)}</span>
+                          )}{' '}
+                          <span className="text-slate-400">· {item.mimeType}</span>
                         </div>
                       </td>
                       <td className="py-2 px-3">
@@ -1112,13 +1623,110 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         )}
       </div>
 
-      {/* Review & Save Student Form */}
-      {queuedFiles.length > 0 && (
+      {/* Existing Student Auto-Match Confirmation Panel */}
+      {queuedFiles.length > 0 && activeMatch && matchedExistingChecklist && (
+        <div className="bg-blue-50/70 border-2 border-blue-300 rounded-lg p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-blue-200 pb-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded bg-blue-700 text-white flex items-center justify-center shrink-0">
+                <UserCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-blue-950">
+                    Existing Student Profile Found
+                  </h3>
+                  <span className="px-2 py-0.5 text-[11px] font-mono font-medium bg-blue-100 text-blue-900 border border-blue-300 rounded">
+                    {activeMatch.confidenceLabel}
+                  </span>
+                </div>
+                <p className="text-xs text-blue-900 mt-0.5">
+                  Matched via <strong>{activeMatch.matchReason}</strong>. Attach these {queuedFiles.length} scanned document(s) directly to the student&rsquo;s existing digital vault and fill any blank profile fields without duplicating their record.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs bg-white border border-blue-200 rounded-md p-3.5">
+            <div>
+              <div className="text-slate-500">Full Name</div>
+              <div className="font-semibold text-slate-900">{activeMatch.student.fullName}</div>
+            </div>
+            <div>
+              <div className="text-slate-500">Student ID &amp; Track</div>
+              <div className="font-mono font-semibold text-slate-900">
+                {activeMatch.student.studentId} · {activeMatch.track}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">NRIC / Passport</div>
+              <div className="font-mono text-slate-900">{activeMatch.student.nricOrPassport}</div>
+            </div>
+            <div>
+              <div className="text-slate-500">Programme</div>
+              <div className="text-slate-900">
+                <span className="font-mono font-medium">{activeMatch.student.programmeCode}</span> —{' '}
+                {activeMatch.student.programmeName}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">
+                {activeMatch.track === 'DIPLOMA' ? 'Intake Session' : 'Cohort Batch'}
+              </div>
+              <div className="font-mono text-slate-900">
+                {activeMatch.track === 'DIPLOMA'
+                  ? activeMatch.student.intakeSession
+                  : activeMatch.student.batchNumber || 'Unassigned'}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500">Existing Section I Vault</div>
+              <div className="font-mono font-medium text-emerald-800">
+                {matchedExistingChecklist.attachments.length} file(s) archived · {matchedExistingCheckedCount}/13 items checked
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs font-mono text-blue-950">
+              {uploadProgressText ||
+                'Existing populated fields are preserved; only blank or placeholder fields will be filled.'}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={saving || analyzing}
+                onClick={() => setMatchDismissed(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Ignore Match &amp; Register as New Student</span>
+              </button>
+              <button
+                type="button"
+                disabled={saving || analyzing}
+                onClick={handleAttachToExisting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded hover:bg-blue-800 disabled:opacity-60 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>
+                  {saving
+                    ? 'Attaching Files...'
+                    : 'Confirm & Attach Files to Existing Profile'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Review & Save New Student Form (shown when no active existing-student match) */}
+      {queuedFiles.length > 0 && !activeMatch && (
         <form onSubmit={handleSaveAndArchive} className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                Review Extracted Student Details &amp; Enrollment Track
+                Review Extracted Student Details &amp; Register New Student
               </h2>
               <p className="text-xs text-slate-500">
                 Verify extracted identity, programme, and guardian details before archiving files into the student&rsquo;s digital vault.
@@ -1153,6 +1761,21 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
               )}
             </div>
           </div>
+
+          {matchedExisting && matchDismissed && (
+            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+              <span>
+                Existing match for <strong>{matchedExisting.student.fullName}</strong> ({matchedExisting.student.studentId}) was ignored. Creating a new student record.
+              </span>
+              <button
+                type="button"
+                onClick={() => setMatchDismissed(false)}
+                className="text-blue-700 font-medium hover:underline cursor-pointer"
+              >
+                Restore Existing Match
+              </button>
+            </div>
+          )}
 
           {programmeNeedsReview && (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
@@ -1707,7 +2330,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
             </span>
             <button
               type="submit"
-              disabled={saving || analyzing}
+              disabled={saving || analyzing || compressing}
               className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
             >
               <FolderUp className="w-4 h-4" />

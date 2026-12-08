@@ -1,5 +1,11 @@
 import { SECTION_I_CHECKLIST_ITEMS } from '../data/seedDefaults';
 import { auth } from '../lib/firebase';
+import {
+  OVERSIZED_PDF_AI_THRESHOLD_BYTES,
+  compressDocumentFile,
+  detectDocumentMime,
+  renderPdfPagesToCompressedImages,
+} from '../lib/fileCompressor';
 import { DocumentChecklistKey } from '../types/gis';
 
 export interface ExtractedStudentDocData {
@@ -88,34 +94,15 @@ export interface ExtractDocPayload {
   mimeType: string;
   base64: string;
   fileName: string;
+  sourceIndex?: number;
+  sourceFileName?: string;
 }
-
-const ACCEPTED_MIME_TYPES = new Set([
-  'application/pdf',
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-]);
 
 export function resolveSupportedDocMime(file: File): string {
-  const raw = (file.type || '').toLowerCase().trim();
-  const normalized = raw === 'image/jpg' ? 'image/jpeg' : raw;
-  if (ACCEPTED_MIME_TYPES.has(normalized)) {
-    return normalized;
-  }
-  const lower = file.name.toLowerCase();
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  throw new Error(`Unsupported file "${file.name}". Please upload PDF, JPG, PNG, or WEBP.`);
+  return detectDocumentMime(file);
 }
 
-export function fileToExtractPayload(file: File): Promise<ExtractDocPayload> {
-  const mimeType = resolveSupportedDocMime(file);
-  if (file.size > 10 * 1024 * 1024) {
-    return Promise.reject(new Error(`File "${file.name}" exceeds the 10MB extraction size limit.`));
-  }
+function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -126,11 +113,71 @@ export function fileToExtractPayload(file: File): Promise<ExtractDocPayload> {
         reject(new Error(`Could not read "${file.name}".`));
         return;
       }
-      resolve({ mimeType, base64, fileName: file.name });
+      resolve(base64);
     };
     reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
     reader.readAsDataURL(file);
   });
+}
+
+export async function fileToExtractPayload(file: File): Promise<ExtractDocPayload> {
+  const { file: readyFile } = await compressDocumentFile(file);
+  const mimeType = detectDocumentMime(readyFile);
+
+  if (mimeType === 'application/pdf' && readyFile.size > OVERSIZED_PDF_AI_THRESHOLD_BYTES) {
+    const pageImages = await renderPdfPagesToCompressedImages(readyFile, 2);
+    if (pageImages.length > 0) {
+      return {
+        mimeType: pageImages[0].mimeType,
+        base64: pageImages[0].base64,
+        fileName: pageImages[0].fileName,
+      };
+    }
+    if (readyFile.size > 10 * 1024 * 1024) {
+      throw new Error(`PDF "${readyFile.name}" exceeds the 10MB AI extraction limit and could not be rasterized.`);
+    }
+  }
+
+  const base64 = await readFileAsBase64(readyFile);
+  return { mimeType, base64, fileName: readyFile.name };
+}
+
+export async function fileToFolderExtractPayloads(
+  file: File,
+  sourceIndex: number,
+  maxPdfPages = 6
+): Promise<ExtractDocPayload[]> {
+  const { file: readyFile } = await compressDocumentFile(file);
+  const mimeType = detectDocumentMime(readyFile);
+
+  if (mimeType === 'application/pdf' && readyFile.size > OVERSIZED_PDF_AI_THRESHOLD_BYTES) {
+    const renderedPages = await renderPdfPagesToCompressedImages(readyFile, maxPdfPages);
+    if (renderedPages.length > 0) {
+      return renderedPages.map((p) => ({
+        mimeType: p.mimeType,
+        base64: p.base64,
+        fileName: p.fileName,
+        sourceIndex,
+        sourceFileName: readyFile.name,
+      }));
+    }
+    if (readyFile.size > 10 * 1024 * 1024) {
+      throw new Error(
+        `PDF "${readyFile.name}" is over 10MB and could not be rendered into page images for AI analysis.`
+      );
+    }
+  }
+
+  const base64 = await readFileAsBase64(readyFile);
+  return [
+    {
+      mimeType,
+      base64,
+      fileName: readyFile.name,
+      sourceIndex,
+      sourceFileName: readyFile.name,
+    },
+  ];
 }
 
 export async function extractStudentDetailsFromDocs(params: {
@@ -186,13 +233,22 @@ export async function extractStudentDetailsFromDocs(params: {
 }
 
 export async function extractStudentFolderFromDocs(
-  files: ExtractDocPayload[]
+  files: ExtractDocPayload[],
+  sourceCount?: number
 ): Promise<ExtractedStudentFolderData> {
   const idToken = await auth.currentUser?.getIdToken();
   if (!idToken) {
     throw new Error('Please sign in with a verified staff account before scanning student folders.');
   }
-  if (files.length < 1 || files.length > 15) {
+  const uniqueSources = new Map<number, string>();
+  files.forEach((f, idx) => {
+    const sIdx = typeof f.sourceIndex === 'number' ? f.sourceIndex : idx;
+    if (!uniqueSources.has(sIdx)) {
+      uniqueSources.set(sIdx, f.sourceFileName || f.fileName);
+    }
+  });
+  const totalSourceFiles = sourceCount ?? uniqueSources.size;
+  if (totalSourceFiles < 1 || totalSourceFiles > 15) {
     throw new Error('Please attach between 1 and 15 files for folder analysis.');
   }
 
@@ -227,16 +283,18 @@ export async function extractStudentFolderFromDocs(
       ? raw.fundingMode
       : null;
 
-  const classifiedFiles: ClassifiedFolderFile[] = files.map((f, idx) => {
+  const sortedIndices = Array.from(uniqueSources.keys()).sort((a, b) => a - b);
+  const classifiedFiles: ClassifiedFolderFile[] = sortedIndices.map((idx) => {
     const match = Array.isArray(raw.classifiedFiles)
       ? raw.classifiedFiles.find((c) => Number(c.fileIndex) === idx)
       : undefined;
     const category =
       match && VALID_FOLDER_CATEGORIES.has(match.category) ? match.category : 'other';
+    const fallbackName = uniqueSources.get(idx) || `document_${idx + 1}`;
     return {
       fileIndex: idx,
       category,
-      suggestedLabel: String(match?.suggestedLabel || f.fileName).trim() || f.fileName,
+      suggestedLabel: String(match?.suggestedLabel || fallbackName).trim() || fallbackName,
     };
   });
 

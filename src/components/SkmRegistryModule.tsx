@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Download, Printer, Search, Edit3, CheckCircle2, AlertCircle, Trash2, Layers, Users } from 'lucide-react';
 import { createDefaultDocumentChecklist, SKM_PROGRAMMES_SEED } from '../data/seedDefaults';
 import { addMonthsISO, computeAge, formatRM, getMissingProfileFields, inferDobFromNric, inferGenderFromNric, isProfileActionNeeded } from '../lib/formatters';
@@ -34,6 +34,8 @@ interface SkmRegistryModuleProps {
   activeFeeSchedule?: FeeScheduleConfig;
   onRefresh: () => Promise<void>;
   onOpenDocument: (track: 'SKM', studentDocId: string, template: DocumentTemplateKey) => void;
+  initialEditDocId?: string;
+  onConsumeInitialEdit?: () => void;
 }
 
 const SKM_STATUS_OPTIONS: SkmTrainingStatus[] = [
@@ -56,6 +58,8 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
   activeFeeSchedule,
   onRefresh,
   onOpenDocument,
+  initialEditDocId,
+  onConsumeInitialEdit,
 }) => {
   const [activeTab, setActiveTab] = useState<'TRAINEES' | 'BATCHES'>('TRAINEES');
   const [search, setSearch] = useState('');
@@ -76,6 +80,28 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (!initialEditDocId) return;
+    const target = trainees.find((t) => t.id === initialEditDocId);
+    if (target) {
+      setActiveTab('TRAINEES');
+      setIsNewRecord(false);
+      setErr('');
+      setCustomBatchMode(
+        skmBatches.length === 0 ||
+          (Boolean(target.batchNumber) &&
+            !skmBatches.some(
+              (b) => b.batchLabel.toLowerCase() === target.batchNumber.trim().toLowerCase()
+            ))
+      );
+      setEditing({
+        ...target,
+        documentChecklist: createDefaultDocumentChecklist(target.documentChecklist),
+      });
+      onConsumeInitialEdit?.();
+    }
+  }, [initialEditDocId, trainees, skmBatches, onConsumeInitialEdit]);
 
   const programmes = (activeFeeSchedule?.programmes as SkmProgrammeRule[] | undefined) || SKM_PROGRAMMES_SEED;
   const regFeeDefault = activeFeeSchedule?.registrationFee ?? 1500;

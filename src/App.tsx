@@ -102,6 +102,10 @@ export default function App() {
     studentDocId: string;
     template: DocumentTemplateKey;
   } | null>(null);
+  const [focusStudent, setFocusStudent] = useState<{
+    track: 'DIPLOMA' | 'SKM';
+    studentDocId: string;
+  } | null>(null);
 
   const loadWorkspaceData = useCallback(async (roleOverride?: UserRole) => {
     const role = roleOverride ?? currentUser?.role;
@@ -205,6 +209,11 @@ export default function App() {
   const handleOpenDocument = (track: 'DIPLOMA' | 'SKM', studentDocId: string, template: DocumentTemplateKey) => {
     setDocSelection({ track, studentDocId, template });
     setActiveSection('DOCUMENT_SUITE');
+  };
+
+  const handleOpenStudentProfile = (track: 'DIPLOMA' | 'SKM', studentDocId: string) => {
+    setFocusStudent({ track, studentDocId });
+    setActiveSection(track === 'DIPLOMA' ? 'DIPLOMA_REGISTRY' : 'SKM_REGISTRY');
   };
 
   const handleSeedDemo = async () => {
@@ -374,6 +383,7 @@ export default function App() {
                 activeCalendar={activeCalendar}
                 onRefresh={loadWorkspaceData}
                 onOpenDocument={handleOpenDocument}
+                onOpenStudentProfile={handleOpenStudentProfile}
               />
             )}
 
@@ -384,6 +394,8 @@ export default function App() {
                 activeFeeSchedule={activeDipFee}
                 onRefresh={loadWorkspaceData}
                 onOpenDocument={handleOpenDocument}
+                initialEditDocId={focusStudent?.track === 'DIPLOMA' ? focusStudent.studentDocId : undefined}
+                onConsumeInitialEdit={() => setFocusStudent(null)}
               />
             )}
 
@@ -396,6 +408,8 @@ export default function App() {
                 activeFeeSchedule={activeSkmFee}
                 onRefresh={loadWorkspaceData}
                 onOpenDocument={handleOpenDocument}
+                initialEditDocId={focusStudent?.track === 'SKM' ? focusStudent.studentDocId : undefined}
+                onConsumeInitialEdit={() => setFocusStudent(null)}
               />
             )}
 
