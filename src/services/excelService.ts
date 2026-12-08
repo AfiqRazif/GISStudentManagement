@@ -1,6 +1,16 @@
 import * as XLSX from 'xlsx';
-import { DIPLOMA_PROGRAMMES_SEED, SKM_PROGRAMMES_SEED } from '../data/seedDefaults';
-import { addMonthsISO, computeAge, inferDobFromNric, inferGenderFromNric } from '../lib/formatters';
+import {
+  createDefaultDocumentChecklist,
+  DIPLOMA_PROGRAMMES_SEED,
+  SKM_PROGRAMMES_SEED,
+} from '../data/seedDefaults';
+import {
+  addMonthsISO,
+  computeAge,
+  getMissingProfileFields,
+  inferDobFromNric,
+  inferGenderFromNric,
+} from '../lib/formatters';
 import { canEditDiplomaIntakeOrContact, canEditSkmIntakeOrContact } from '../lib/rbac';
 import {
   DiplomaProgrammeRule,
@@ -102,62 +112,91 @@ export function exportCombinedUploadTemplate(
 
   const sampleRows = [
     {
-      Track: 'DIPLOMA',
-      'Student ID': '2604D7101',
-      Suffix: '/31',
-      'Full Name': 'NURUL IZZAH BINTI HAMZAH',
-      'NRIC / Passport': '080314-05-0412',
+      'Track*': 'DIPLOMA',
+      'Student ID*': '2604D7101',
+      'Full Name*': 'NURUL IZZAH BINTI HAMZAH',
+      'NRIC / Passport*': '080314-05-0412',
+      'Intake / Session*': 'APRIL 2026',
+      'Registration Date*': '2026-04-20',
       'Programme Code': effectiveDip[3]?.shortCode || 'DBA',
-      'Intake / Session': 'APRIL 2026',
-      'Date Start': '2026-04-20',
+      'Programme Name': effectiveDip[3]?.name || 'Diploma in Business Administration',
+      'Phone Number': '013-7741029',
+      'Guardian Name': 'HAMZAH BIN OSMAN',
+      'Guardian Phone Number': '019-6620194',
+      'Guardian NRIC': '',
+      Suffix: '/31',
       Funding: 'PTPTN',
       'SPM Credits / Qual': 5,
-      'MySPIKE ID': '',
       Nationality: 'Malaysian',
       Race: 'Melayu',
       Religion: 'Islam',
-      Phone: '013-7741029',
-      Email: 'izzah.hamzah@student.gis.edu.my',
-      'Home Address': 'No. 12, Jalan BBN 5/2, 71800 Nilai, Negeri Sembilan',
-      'Guardian Name': 'HAMZAH BIN OSMAN',
-      'Guardian NRIC': '750211-05-5119',
-      'Guardian Phone': '019-6620194',
+      Email: '',
+      'Home Address': '',
+      'MySPIKE ID': '',
+      'OKU Status': 'NO',
     },
     {
-      Track: 'SKM',
-      'Student ID': '2608S1022',
+      'Track*': 'SKM',
+      'Student ID*': '2608S1022',
+      'Full Name*': 'MUHAMMAD FAIZAL BIN ROSLI',
+      'NRIC / Passport*': '080921-05-0511',
+      'Intake / Session*': '7th Batch',
+      'Registration Date*': '2026-08-03',
+      'Programme Code': '',
+      'Programme Name': 'Automotive Diagnostic',
+      'Phone Number': '',
+      'Guardian Name': '',
+      'Guardian Phone Number': '',
+      'Guardian NRIC': '',
       Suffix: '',
-      'Full Name': 'MUHAMMAD FAIZAL BIN ROSLI',
-      'NRIC / Passport': '080921-05-0511',
-      'Programme Code': effectiveSkm[0]?.code || 'S1',
-      'Intake / Session': '7th Batch',
-      'Date Start': '2026-08-03',
       Funding: 'PTPK',
       'SPM Credits / Qual': 'SPM',
-      'MySPIKE ID': '',
       Nationality: 'Malaysian',
       Race: 'Melayu',
       Religion: 'Islam',
-      Phone: '017-8829104',
-      Email: 'faizal.rosli@trainee.gis.edu.my',
-      'Home Address': 'Lot 8, Taman Desa Cempaka, 71800 Nilai, Negeri Sembilan',
-      'Guardian Name': 'ROSLI BIN AHMAD',
-      'Guardian NRIC': '740410-05-5033',
-      'Guardian Phone': '012-3319402',
+      Email: '',
+      'Home Address': '',
+      'MySPIKE ID': '',
+      'OKU Status': 'NO',
     },
   ];
 
   const guideRows: Array<Record<string, unknown>> = [
     {
-      Track: 'GUIDE',
-      Code: 'FORMAT',
-      'Short / Ref': 'RULES',
-      'Programme Name': 'Required: Track (DIPLOMA|SKM), Student ID, Full Name, NRIC / Passport, Programme Code',
-      'MQA / NOSS Code': 'Date Start format: YYYY-MM-DD (e.g. 2026-04-20)',
-      Duration: 'Funding: PTPTN, PTPK, CASH_FULL, CASH_INSTALLMENT',
-      'Tuition Fee (RM)': 'Diploma requires SPM Credits >= 3',
-      'Uniform Fee (RM)': 'SKM S2 & S6 require Age >= 16 & Non-OKU; other SKM require Age >= 15',
+      Track: 'COMPULSORY (*)',
+      Code: '6 COLUMNS',
+      'Short / Ref': 'REQUIRED',
+      'Programme Name':
+        'Columns marked with * are the ONLY COMPULSORY fields for legacy migration & bulk intake: Track*, Student ID*, Full Name*, NRIC / Passport*, Intake / Session*, Registration Date* (YYYY-MM-DD).',
+      'MQA / NOSS Code': 'Rows are rejected ONLY if any of these 6 compulsory fields is blank or invalid.',
+      Duration: 'Registration Date* format: YYYY-MM-DD',
+      'Tuition Fee (RM)': '-',
+      'Uniform Fee (RM)': '-',
       'Entry Requirement': 'Delete or overwrite the 2 sample rows in Sheet 1 before production upload.',
+    },
+    {
+      Track: 'PROGRAMME MATCH',
+      Code: 'OPTIONAL / FUZZY',
+      'Short / Ref': 'AUTO-REVIEW',
+      'Programme Name':
+        'Provide Programme Code and/or Programme Name (either or both may be blank or approximate). Exact codes/names assign directly. Fuzzy keywords (e.g. Automotif/Automotive, Culinary/Kulinari, Business/Perniagaan, Electrical/Elektrik, Welding/Kimpalan, Early Childhood/Kanak-Kanak, Pastry/Pastri, Tourism/Pelancongan) auto-assign and flag for review. Blank/unknown entries default to UNASSIGNED (RM 0 fees) until verified.',
+      'MQA / NOSS Code': 'Fuzzy/unverified rows set programmeNeedsReview=true',
+      Duration: 'Verify Programme badge shown in Registry',
+      'Tuition Fee (RM)': 'RM 0 if UNASSIGNED',
+      'Uniform Fee (RM)': 'RM 0 if UNASSIGNED',
+      'Entry Requirement': 'Confirming programme in Edit Modal clears the review flag.',
+    },
+    {
+      Track: 'OPTIONAL DEFAULTS',
+      Code: '14 COLUMNS',
+      'Short / Ref': 'MAY BE BLANK',
+      'Programme Name':
+        'Missing phone numbers, Guardian Name/NRIC, Home Address, Email, or MySPIKE ID import cleanly (default "") and appear in Profiles Flagged for Review / Follow-Up. Other defaults: Suffix (/31), Funding (PTPTN/PTPK), SPM Credits / Qual (3 for Diploma / SPM for SKM), Nationality (Malaysian), Race (Melayu), Religion (Islam), OKU Status (NO).',
+      'MQA / NOSS Code': 'Supported Funding: PTPTN, PTPK, CASH_FULL, CASH_INSTALLMENT',
+      Duration: 'Diploma requires SPM Credits >= 3 if explicitly provided',
+      'Tuition Fee (RM)': '-',
+      'Uniform Fee (RM)': '-',
+      'Entry Requirement': 'SKM S2 & S6 require Age >= 16 & Non-OKU; other SKM require Age >= 15',
     },
     ...effectiveDip.map((d) => ({
       Track: 'DIPLOMA',
@@ -185,13 +224,57 @@ export function exportCombinedUploadTemplate(
 
   const wb = XLSX.utils.book_new();
   const wsData = XLSX.utils.json_to_sheet(sampleRows);
+  wsData['!cols'] = [
+    { wch: 11 }, // Track*
+    { wch: 14 }, // Student ID*
+    { wch: 28 }, // Full Name*
+    { wch: 18 }, // NRIC / Passport*
+    { wch: 18 }, // Intake / Session*
+    { wch: 19 }, // Registration Date*
+    { wch: 15 }, // Programme Code
+    { wch: 34 }, // Programme Name
+    { wch: 16 }, // Phone Number
+    { wch: 24 }, // Guardian Name
+    { wch: 22 }, // Guardian Phone Number
+    { wch: 16 }, // Guardian NRIC
+    { wch: 9 },  // Suffix
+    { wch: 16 }, // Funding
+    { wch: 18 }, // SPM Credits / Qual
+    { wch: 13 }, // Nationality
+    { wch: 11 }, // Race
+    { wch: 11 }, // Religion
+    { wch: 24 }, // Email
+    { wch: 30 }, // Home Address
+    { wch: 14 }, // MySPIKE ID
+    { wch: 11 }, // OKU Status
+  ];
   const wsGuide = XLSX.utils.json_to_sheet(guideRows);
+  wsGuide['!cols'] = [
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 56 },
+    { wch: 30 },
+    { wch: 26 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 38 },
+  ];
   XLSX.utils.book_append_sheet(wb, wsData, 'Combined Student Registration');
   XLSX.utils.book_append_sheet(wb, wsGuide, 'Programme Codes & Guide');
   XLSX.writeFile(wb, 'GIS_Combined_Student_Upload_Template.xlsx');
 }
 
-function normalizeExcelDate(raw: unknown, fallback: string): string {
+function getCell(row: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (key in row && row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') {
+      return row[key];
+    }
+  }
+  return '';
+}
+
+function normalizeExcelDate(raw: unknown): string {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 20000 && raw < 80000) {
     const parsed = XLSX.SSF.parse_date_code(raw);
     if (parsed && parsed.y && parsed.m && parsed.d) {
@@ -201,13 +284,13 @@ function normalizeExcelDate(raw: unknown, fallback: string): string {
     }
   }
   const str = String(raw ?? '').trim();
-  if (!str) return fallback;
+  if (!str) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
   const slashMatch = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
   if (slashMatch) {
     return `${slashMatch[3]}-${slashMatch[2].padStart(2, '0')}-${slashMatch[1].padStart(2, '0')}`;
   }
-  return fallback;
+  return '';
 }
 
 function normalizeNricInput(raw: unknown): string {
@@ -225,10 +308,22 @@ export interface CombinedUploadSkip {
   reason: string;
 }
 
+export interface CombinedUploadFlaggedProfile {
+  rowNumber: number;
+  track: 'DIPLOMA' | 'SKM';
+  studentId: string;
+  fullName: string;
+  programmeCode: string;
+  programmeNeedsReview: boolean;
+  programmeReviewNote: string;
+  missingFields: string[];
+}
+
 export interface CombinedUploadResult {
   diplomaImported: number;
   skmImported: number;
   skippedRows: CombinedUploadSkip[];
+  flaggedProfiles: CombinedUploadFlaggedProfile[];
 }
 
 export interface CombinedUploadOptions {
@@ -236,6 +331,224 @@ export interface CombinedUploadOptions {
   actorRole?: UserRole;
   existingDiplomaIds?: Set<string>;
   existingSkmIds?: Set<string>;
+}
+
+function buildRawProgrammeDisplay(rawCode: string, rawName: string): string {
+  if (rawCode && rawName) return `${rawCode} — ${rawName}`;
+  return rawCode || rawName;
+}
+
+const DIPLOMA_FUZZY_KEYWORDS: Array<{ code: string; keywords: string[] }> = [
+  { code: 'D1', keywords: ['tourism', 'pelancongan', 'hospitality', 'hotel', 'travel'] },
+  { code: 'D2', keywords: ['culinary', 'kulinari', 'pastry', 'pastri', 'bakery', 'masakan', 'chef', 'food'] },
+  {
+    code: 'D3',
+    keywords: [
+      'early childhood',
+      'pre school',
+      'preschool',
+      'kanak-kanak',
+      'kanak',
+      'tadika',
+      'taska',
+      'asuhan',
+      'pendidikan awal',
+    ],
+  },
+  { code: 'D5', keywords: ['automotive', 'automotif', 'kenderaan', 'mechanic', 'mekanik', 'diagnostik'] },
+  { code: 'D6', keywords: ['logistics', 'logistik', 'transportation', 'pengangkutan', 'supply chain', 'freight'] },
+  { code: 'D7', keywords: ['maritime', 'maritim', 'shipping', 'port', 'pelabuhan', 'marine'] },
+  {
+    code: 'D4',
+    keywords: ['business', 'perniagaan', 'pentadbiran', 'admin', 'commerce', 'perdagangan', 'office'],
+  },
+];
+
+const SKM_FUZZY_KEYWORDS: Array<{ code: string; keywords: string[] }> = [
+  { code: 'S3', keywords: ['satu fasa', 'single phase', '1 phase', '1-phase', '1 fasa'] },
+  { code: 'S4', keywords: ['tiga fasa', 'three phase', '3 phase', '3-phase', '3 fasa'] },
+  { code: 'S5', keywords: ['elektrik', 'electrical', 'electric', 'wiring', 'pendawaian'] },
+  { code: 'S9', keywords: ['gas tungsten', 'gtaw', 'tig'] },
+  { code: 'S8', keywords: ['kimpalan', 'welding', 'arka logam', 'smaw', 'berperisai'] },
+  {
+    code: 'S2',
+    keywords: [
+      'awal kanak-kanak',
+      'kanak-kanak',
+      'kanak',
+      'early childhood',
+      'pengasuhan',
+      'permata',
+      'taska',
+      'asuhan',
+    ],
+  },
+  { code: 'S6', keywords: ['orang tua', 'pusat jagaan', 'elderly', 'aged care', 'caregiver'] },
+  { code: 'S7b', keywords: ['penyediaan', 'penghasilan makanan'] },
+  { code: 'S7a', keywords: ['culinary', 'kulinari', 'pastry', 'pastri', 'seni kulinari', 'masakan', 'kitchen', 'makanan'] },
+  { code: 'S10', keywords: ['selepas jualan', 'after sales', 'aftersales', 'operasi servis', 'service advisor'] },
+  { code: 'S1', keywords: ['automotif', 'automotive', 'kenderaan', 'diagnostik', 'mechanic', 'mekanik'] },
+];
+
+const GENERIC_TOKENS = new Set([
+  'diploma',
+  'management',
+  'pengurusan',
+  'dalam',
+  'program',
+  'sijil',
+  'kemahiran',
+  'malaysia',
+  'tahap',
+  'operasi',
+  'servis',
+  'proses',
+  'single',
+  'tier',
+  'kursus',
+]);
+
+export function matchDiplomaProgramme(
+  rawCode: string,
+  rawName: string,
+  dipProgrammes: DiplomaProgrammeRule[]
+): { prog: DiplomaProgrammeRule | null; needsReview: boolean; reviewNote: string } {
+  const codeLower = rawCode.trim().toLowerCase();
+  const nameLower = rawName.trim().toLowerCase();
+  const rawDisplay = buildRawProgrammeLabelSafe(rawCode, rawName);
+
+  if (codeLower) {
+    const exactCode = dipProgrammes.find(
+      (p) => p.shortCode.toLowerCase() === codeLower || p.code.toLowerCase() === codeLower
+    );
+    if (exactCode) return { prog: exactCode, needsReview: false, reviewNote: '' };
+  }
+
+  if (nameLower) {
+    const exactName = dipProgrammes.find(
+      (p) =>
+        p.name.toLowerCase() === nameLower ||
+        p.shortCode.toLowerCase() === nameLower ||
+        p.code.toLowerCase() === nameLower
+    );
+    if (exactName) return { prog: exactName, needsReview: false, reviewNote: '' };
+  }
+
+  const haystack = `${codeLower} ${nameLower}`.trim();
+  if (!haystack) {
+    return {
+      prog: null,
+      needsReview: true,
+      reviewNote: 'Unverified/blank programme: Blank',
+    };
+  }
+
+  for (const rule of DIPLOMA_FUZZY_KEYWORDS) {
+    if (rule.keywords.some((kw) => haystack.includes(kw))) {
+      const matched = dipProgrammes.find((p) => p.code.toUpperCase() === rule.code.toUpperCase());
+      if (matched) {
+        return {
+          prog: matched,
+          needsReview: true,
+          reviewNote: `Fuzzy matched from: ${rawDisplay}`.slice(0, 300),
+        };
+      }
+    }
+  }
+
+  const tokens = haystack
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 4 && !GENERIC_TOKENS.has(t));
+  if (tokens.length > 0) {
+    const tokenMatch = dipProgrammes.find((p) => {
+      const pText = `${p.shortCode} ${p.name}`.toLowerCase();
+      return tokens.some((t) => pText.includes(t));
+    });
+    if (tokenMatch) {
+      return {
+        prog: tokenMatch,
+        needsReview: true,
+        reviewNote: `Fuzzy matched from: ${rawDisplay}`.slice(0, 300),
+      };
+    }
+  }
+
+  return {
+    prog: null,
+    needsReview: true,
+    reviewNote: `Unverified/blank programme: ${rawDisplay}`.slice(0, 300),
+  };
+}
+
+export function matchSkmProgramme(
+  rawCode: string,
+  rawName: string,
+  skmProgrammes: SkmProgrammeRule[]
+): { prog: SkmProgrammeRule | null; needsReview: boolean; reviewNote: string } {
+  const codeLower = rawCode.trim().toLowerCase();
+  const nameLower = rawName.trim().toLowerCase();
+  const rawDisplay = buildRawProgrammeLabelSafe(rawCode, rawName);
+
+  if (codeLower) {
+    const exactCode = skmProgrammes.find((p) => p.code.toLowerCase() === codeLower);
+    if (exactCode) return { prog: exactCode, needsReview: false, reviewNote: '' };
+  }
+
+  if (nameLower) {
+    const exactName = skmProgrammes.find(
+      (p) => p.name.toLowerCase() === nameLower || p.code.toLowerCase() === nameLower
+    );
+    if (exactName) return { prog: exactName, needsReview: false, reviewNote: '' };
+  }
+
+  const haystack = `${codeLower} ${nameLower}`.trim();
+  if (!haystack) {
+    return {
+      prog: null,
+      needsReview: true,
+      reviewNote: 'Unverified/blank programme: Blank',
+    };
+  }
+
+  for (const rule of SKM_FUZZY_KEYWORDS) {
+    if (rule.keywords.some((kw) => haystack.includes(kw))) {
+      const matched = skmProgrammes.find((p) => p.code.toLowerCase() === rule.code.toLowerCase());
+      if (matched) {
+        return {
+          prog: matched,
+          needsReview: true,
+          reviewNote: `Fuzzy matched from: ${rawDisplay}`.slice(0, 300),
+        };
+      }
+    }
+  }
+
+  const tokens = haystack
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 4 && !GENERIC_TOKENS.has(t));
+  if (tokens.length > 0) {
+    const tokenMatch = skmProgrammes.find((p) => {
+      const pText = `${p.code} ${p.name}`.toLowerCase();
+      return tokens.some((t) => pText.includes(t));
+    });
+    if (tokenMatch) {
+      return {
+        prog: tokenMatch,
+        needsReview: true,
+        reviewNote: `Fuzzy matched from: ${rawDisplay}`.slice(0, 300),
+      };
+    }
+  }
+
+  return {
+    prog: null,
+    needsReview: true,
+    reviewNote: `Unverified/blank programme: ${rawDisplay}`.slice(0, 300),
+  };
+}
+
+function buildRawProgrammeLabelSafe(rawCode: string, rawName: string): string {
+  return buildRawProgrammeDisplay(rawCode.trim(), rawName.trim());
 }
 
 export async function parseAndRouteCombinedUpload(
@@ -266,18 +579,50 @@ export async function parseAndRouteCombinedUpload(
   let diplomaImported = 0;
   let skmImported = 0;
   const skippedRows: CombinedUploadSkip[] = [];
+  const flaggedProfiles: CombinedUploadFlaggedProfile[] = [];
   const seenDipDocIds = new Set<string>(existingDiplomaIds || []);
   const seenSkmDocIds = new Set<string>(existingSkmIds || []);
 
   for (let idx = 0; idx < rows.length; idx++) {
     const r = rows[idx];
     const rowNumber = idx + 2; // 1-based Excel row accounting for header row
-    const trackRaw = String(r['Track'] ?? r['track'] ?? '').trim().toUpperCase();
-    const sid = String(r['Student ID'] ?? r['studentId'] ?? '').trim();
-    const fullName = String(r['Full Name'] ?? r['fullName'] ?? '').trim().toUpperCase();
-    const nric = normalizeNricInput(r['NRIC / Passport'] ?? r['nricOrPassport']);
 
-    if (!trackRaw && !sid && !fullName && !nric) {
+    const trackRaw = String(getCell(r, ['Track*', 'Track', 'track'])).trim().toUpperCase();
+    const sid = String(getCell(r, ['Student ID*', 'Student ID', 'studentId'])).trim();
+    const fullName = String(getCell(r, ['Full Name*', 'Full Name', 'fullName'])).trim().toUpperCase();
+    const nric = normalizeNricInput(getCell(r, ['NRIC / Passport*', 'NRIC / Passport', 'nricOrPassport']));
+    const pCode = String(getCell(r, ['Programme Code', 'Programme Code*', 'programmeCode'])).trim();
+    const pName = String(getCell(r, ['Programme Name', 'Programme', 'programmeName'])).trim();
+    const intakeSession = String(
+      getCell(r, ['Intake / Session*', 'Intake / Session', 'Intake Session', 'Batch', 'intakeSession'])
+    ).trim();
+    const rawRegDate = getCell(r, ['Registration Date*', 'Registration Date', 'Date Start*', 'Date Start', 'dateStart']);
+    const regDate = normalizeExcelDate(rawRegDate);
+    const phone = String(getCell(r, ['Phone Number', 'Phone Number*', 'Phone', 'phone'])).trim().slice(0, 40);
+    const rawGuardianName = String(getCell(r, ['Guardian Name', 'Guardian Name*', 'guardianName']))
+      .trim()
+      .toUpperCase()
+      .slice(0, 160);
+    const guardianName = rawGuardianName === 'PARENT / GUARDIAN' ? '' : rawGuardianName;
+    const guardianPhone = String(
+      getCell(r, ['Guardian Phone Number', 'Guardian Phone Number*', 'Guardian Phone', 'guardianPhone'])
+    )
+      .trim()
+      .slice(0, 40);
+
+    if (
+      !trackRaw &&
+      !sid &&
+      !fullName &&
+      !nric &&
+      !pCode &&
+      !pName &&
+      !intakeSession &&
+      !rawRegDate &&
+      !phone &&
+      !guardianName &&
+      !guardianPhone
+    ) {
       continue; // Skip blank trailing spreadsheet rows silently
     }
 
@@ -290,11 +635,18 @@ export async function parseAndRouteCombinedUpload(
       continue;
     }
 
-    if (!sid || !fullName || !nric) {
+    const missingCompulsory: string[] = [];
+    if (!sid) missingCompulsory.push('Student ID');
+    if (!fullName) missingCompulsory.push('Full Name');
+    if (!nric) missingCompulsory.push('NRIC / Passport');
+    if (!intakeSession) missingCompulsory.push('Intake / Session');
+    if (!regDate) missingCompulsory.push('Registration Date (YYYY-MM-DD)');
+
+    if (missingCompulsory.length > 0) {
       skippedRows.push({
         rowNumber,
         studentId: sid || '-',
-        reason: 'Missing required Student ID, Full Name, or NRIC / Passport.',
+        reason: `Missing or invalid compulsory column(s): ${missingCompulsory.join(', ')}.`,
       });
       continue;
     }
@@ -309,18 +661,15 @@ export async function parseAndRouteCombinedUpload(
       continue;
     }
 
-    const pCode = String(r['Programme Code'] ?? r['programmeCode'] ?? '').trim();
-    const fundingRaw = String(r['Funding'] ?? r['fundingMode'] ?? '').trim().toUpperCase();
-    const nationality = String(r['Nationality'] || 'Malaysian').trim().slice(0, 60);
-    const race = String(r['Race'] || 'Melayu').trim().slice(0, 40);
-    const religion = String(r['Religion'] || 'Islam').trim().slice(0, 40);
-    const phone = String(r['Phone'] || '').trim().slice(0, 40);
-    const email = String(r['Email'] || '').trim().slice(0, 160);
-    const homeAddress = String(r['Home Address'] || '').trim().slice(0, 400);
-    const guardianName = String(r['Guardian Name'] || 'PARENT / GUARDIAN').trim().toUpperCase().slice(0, 160);
-    const guardianNric = normalizeNricInput(r['Guardian NRIC'] || '').slice(0, 40);
-    const guardianPhone = String(r['Guardian Phone'] || '').trim().slice(0, 40);
-    const okuRaw = String(r['OKU Status'] || 'NO').trim().toUpperCase() === 'YES' ? 'YES' : 'NO';
+    const fundingRaw = String(getCell(r, ['Funding', 'fundingMode'])).trim().toUpperCase();
+    const nationality = String(getCell(r, ['Nationality']) || 'Malaysian').trim().slice(0, 60);
+    const race = String(getCell(r, ['Race']) || 'Melayu').trim().slice(0, 40);
+    const religion = String(getCell(r, ['Religion']) || 'Islam').trim().slice(0, 40);
+    const email = String(getCell(r, ['Email']) || '').trim().slice(0, 160);
+    const homeAddress = String(getCell(r, ['Home Address']) || '').trim().slice(0, 400);
+    const guardianNric = normalizeNricInput(getCell(r, ['Guardian NRIC'])).slice(0, 40);
+    const okuRaw =
+      String(getCell(r, ['OKU Status']) || 'NO').trim().toUpperCase() === 'YES' ? 'YES' : 'NO';
 
     if (trackRaw === 'DIPLOMA') {
       if (actorRole && !canEditDiplomaIntakeOrContact(actorRole)) {
@@ -342,34 +691,29 @@ export async function parseAndRouteCombinedUpload(
         continue;
       }
 
-      const prog = dipProgrammes.find(
-        (p) =>
-          p.shortCode.toUpperCase() === pCode.toUpperCase() ||
-          p.code.toUpperCase() === pCode.toUpperCase()
-      );
-      if (!prog) {
-        skippedRows.push({
-          rowNumber,
-          studentId: sid,
-          reason: `Unknown Diploma programme code "${pCode || '(empty)'}".`,
-        });
-        continue;
-      }
+      const dipMatch = matchDiplomaProgramme(pCode, pName, dipProgrammes);
+      const prog = dipMatch.prog;
 
-      const spmRaw = Number(r['SPM Credits / Qual'] ?? r['SPM Credits'] ?? 0);
-      const spmCredits = Number.isFinite(spmRaw) ? Math.floor(spmRaw) : 0;
-      const minRequiredCredits = prog.minSpmCredits || 3;
+      const rawSpmCell = getCell(r, ['SPM Credits / Qual', 'SPM Credits']);
+      const spmCredits =
+        String(rawSpmCell).trim() === ''
+          ? 3
+          : Number.isFinite(Number(rawSpmCell))
+            ? Math.floor(Number(rawSpmCell))
+            : -1;
+      const minRequiredCredits = prog ? prog.minSpmCredits || 3 : 3;
       if (spmCredits < minRequiredCredits || spmCredits > 20) {
         skippedRows.push({
           rowNumber,
           studentId: sid,
-          reason: `Diploma requires >= ${minRequiredCredits} SPM credits (received: ${String(r['SPM Credits / Qual'] ?? '') || '0'}).`,
+          reason: `Diploma requires >= ${minRequiredCredits} SPM credits (received: ${String(rawSpmCell)}).`,
         });
         continue;
       }
 
-      const dateStart = normalizeExcelDate(r['Date Start'], '2026-04-20');
-      const expectedEndDate = addMonthsISO(dateStart, (prog.semesters || 9) * 4) || '2029-04-20';
+      const expectedEndDate = prog
+        ? addMonthsISO(regDate, (prog.semesters || 9) * 4) || regDate
+        : regDate;
       const fundingMode: DiplomaStudent['fundingMode'] =
         fundingRaw === 'CASH_FULL' || fundingRaw === 'CASH'
           ? 'CASH_FULL'
@@ -382,7 +726,7 @@ export async function parseAndRouteCombinedUpload(
       const newDip: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> = {
         id: docId,
         studentId: sid.slice(0, 40),
-        idSuffix: String(r['Suffix'] || '/31').trim().slice(0, 16),
+        idSuffix: String(getCell(r, ['Suffix']) || '/31').trim().slice(0, 16) || '/31',
         fullName: fullName.slice(0, 160),
         nricOrPassport: nric.slice(0, 40),
         gender: inferGenderFromNric(nric) || 'MALE',
@@ -395,11 +739,13 @@ export async function parseAndRouteCombinedUpload(
         email,
         homeAddress,
         spmCredits,
-        programmeCode: prog.shortCode,
-        programmeName: prog.name,
-        mqaCode: prog.mqaCode,
-        intakeSession: String(r['Intake / Session'] || r['Intake Session'] || 'APRIL 2026').trim().slice(0, 40),
-        dateStart,
+        programmeCode: prog ? prog.shortCode : 'UNASSIGNED',
+        programmeName: prog ? prog.name : 'UNASSIGNED (PENDING VERIFICATION)',
+        mqaCode: prog ? prog.mqaCode : 'PENDING',
+        programmeNeedsReview: dipMatch.needsReview,
+        programmeReviewNote: dipMatch.reviewNote,
+        intakeSession: intakeSession.slice(0, 40),
+        dateStart: regDate,
         expectedEndDate,
         currentPart: 1,
         academicStatus: 'ACTIVE_GIS',
@@ -418,13 +764,13 @@ export async function parseAndRouteCombinedUpload(
         ptptnStatus: fundingMode === 'PTPTN' ? 'NEW' : 'INACTIVE',
         approvedLoanAmount: 0,
         scholarshipName: dipIncentiveName,
-        scholarshipAmount: dipIncentiveAmt,
+        scholarshipAmount: prog ? dipIncentiveAmt : 0,
         balances: {
-          registrationFee: dipRegFee,
+          registrationFee: prog ? dipRegFee : 0,
           registrationPaid: 0,
-          uniformFee: prog.uniformFee,
+          uniformFee: prog ? prog.uniformFee : 0,
           uniformPaid: 0,
-          tuitionFee: prog.promoTuition,
+          tuitionFee: prog ? prog.promoTuition : 0,
           tuitionPaid: 0,
           resitRedoArrears: 0,
           repeatArrears: 0,
@@ -439,12 +785,26 @@ export async function parseAndRouteCombinedUpload(
         },
         hostel: { status: 'OWN_ACCOMMODATION', deposit: 0, outstanding: 0, monthsOutstanding: 0 },
         subjects: [],
+        documentChecklist: createDefaultDocumentChecklist(),
         createdBy: actorUid,
       };
 
       await upsertDiplomaStudent(newDip, true);
       seenDipDocIds.add(docId);
       diplomaImported++;
+      const dipMissing = getMissingProfileFields(newDip);
+      if (dipMissing.length > 0 || newDip.programmeNeedsReview) {
+        flaggedProfiles.push({
+          rowNumber,
+          track: 'DIPLOMA',
+          studentId: newDip.studentId,
+          fullName: newDip.fullName,
+          programmeCode: newDip.programmeCode,
+          programmeNeedsReview: Boolean(newDip.programmeNeedsReview),
+          programmeReviewNote: newDip.programmeReviewNote || '',
+          missingFields: dipMissing,
+        });
+      }
     } else {
       if (actorRole && !canEditSkmIntakeOrContact(actorRole)) {
         skippedRows.push({
@@ -465,29 +825,22 @@ export async function parseAndRouteCombinedUpload(
         continue;
       }
 
-      const prog = skmProgrammes.find((p) => p.code.toUpperCase() === pCode.toUpperCase());
-      if (!prog) {
-        skippedRows.push({
-          rowNumber,
-          studentId: sid,
-          reason: `Unknown SKM programme code "${pCode || '(empty)'}".`,
-        });
-        continue;
-      }
+      const skmMatch = matchSkmProgramme(pCode, pName, skmProgrammes);
+      const prog = skmMatch.prog;
 
       const dob = inferDobFromNric(nric);
       const age = computeAge(dob, nric);
-      const minAge = prog.minAge ?? 15;
-      if (!dob || age < minAge) {
+      const minAge = prog ? prog.minAge ?? 15 : 15;
+      if (age > 0 && age < minAge) {
         skippedRows.push({
           rowNumber,
           studentId: sid,
-          reason: `${prog.code} requires minimum age >= ${minAge} (inferred age from NRIC: ${age || 'unknown'}).`,
+          reason: `${prog ? prog.code : 'SKM'} requires minimum age >= ${minAge} (inferred age from NRIC: ${age}).`,
         });
         continue;
       }
 
-      if (prog.requireNonOku && okuRaw === 'YES') {
+      if (prog?.requireNonOku && okuRaw === 'YES') {
         skippedRows.push({
           rowNumber,
           studentId: sid,
@@ -496,8 +849,7 @@ export async function parseAndRouteCombinedUpload(
         continue;
       }
 
-      const dateStart = normalizeExcelDate(r['Date Start'], '2026-08-03');
-      const parsedYear = Number(dateStart.slice(0, 4));
+      const parsedYear = Number(regDate.slice(0, 4));
       const intakeYear =
         Number.isFinite(parsedYear) && parsedYear >= 2020 && parsedYear <= 2040
           ? parsedYear
@@ -511,9 +863,10 @@ export async function parseAndRouteCombinedUpload(
           ? 'CASH'
           : 'PTPK';
 
-      const myspikeId = String(r['MySPIKE ID'] || '').trim().slice(0, 40);
-      const batchNumber = String(r['Intake / Session'] || r['Batch'] || '7th Batch').trim().slice(0, 40) || '7th Batch';
-      const academicQual = String(r['SPM Credits / Qual'] || r['Academic Qual'] || 'SPM').trim().slice(0, 120) || 'SPM';
+      const myspikeId = String(getCell(r, ['MySPIKE ID']) || '').trim().slice(0, 40);
+      const batchNumber = intakeSession.slice(0, 40) || '7th Batch';
+      const academicQual =
+        String(getCell(r, ['SPM Credits / Qual', 'Academic Qual']) || 'SPM').trim().slice(0, 120) || 'SPM';
 
       const newSkm: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
         id: docId,
@@ -527,25 +880,29 @@ export async function parseAndRouteCombinedUpload(
         race,
         academicQual,
         okuStatus: okuRaw,
-        okuDetails: okuRaw === 'YES' ? String(r['OKU Details'] || 'Declared on intake upload').slice(0, 200) : '',
+        okuDetails: okuRaw === 'YES' ? String(getCell(r, ['OKU Details']) || 'Declared on intake upload').slice(0, 200) : '',
         phone,
         email,
         homeAddress,
-        programmeCode: prog.code,
-        programmeName: prog.name,
-        nossCode: prog.nossCode,
-        tahap: prog.tahap,
+        programmeCode: prog ? prog.code : 'UNASSIGNED',
+        programmeName: prog ? prog.name : 'UNASSIGNED (PENDING VERIFICATION)',
+        nossCode: prog ? prog.nossCode : 'PENDING',
+        tahap: prog ? prog.tahap : 'PENDING',
+        programmeNeedsReview: skmMatch.needsReview,
+        programmeReviewNote: skmMatch.reviewNote,
         intakeYear,
         batchNumber,
-        classroomMonths: prog.classroomMonths,
-        liMonths: prog.liMonths,
-        dateStart,
-        industrialTrainingStart: addMonthsISO(dateStart, prog.classroomMonths) || dateStart,
-        projectedDateEnd: addMonthsISO(dateStart, prog.classroomMonths + prog.liMonths) || dateStart,
+        classroomMonths: prog ? prog.classroomMonths : 0,
+        liMonths: prog ? prog.liMonths : 0,
+        dateStart: regDate,
+        industrialTrainingStart: prog ? addMonthsISO(regDate, prog.classroomMonths) || regDate : regDate,
+        projectedDateEnd: prog
+          ? addMonthsISO(regDate, prog.classroomMonths + prog.liMonths) || regDate
+          : regDate,
         deferredFinalExamDate: '',
         hostCompany: { name: '', address: '', supervisor: '', phone: '' },
         ptpkStatus,
-        approvedPtpkAmount: ptpkStatus === 'PTPK' ? prog.tuitionFee : 0,
+        approvedPtpkAmount: prog && ptpkStatus === 'PTPK' ? prog.tuitionFee : 0,
         trainingStatus: 'ACTIVE_GIS',
         feeScheduleVersion: skmVersion,
         guardian: {
@@ -558,11 +915,11 @@ export async function parseAndRouteCombinedUpload(
           address: homeAddress,
         },
         balances: {
-          registrationFee: skmRegFee,
+          registrationFee: prog ? skmRegFee : 0,
           registrationPaid: 0,
-          uniformFee: prog.uniformFee,
+          uniformFee: prog ? prog.uniformFee : 0,
           uniformPaid: 0,
-          tuitionFee: prog.tuitionFee,
+          tuitionFee: prog ? prog.tuitionFee : 0,
           tuitionPaid: 0,
           resitRedoArrears: 0,
           repeatArrears: 0,
@@ -577,12 +934,26 @@ export async function parseAndRouteCombinedUpload(
         },
         hostel: { status: 'OWN_ACCOMMODATION', deposit: 0, outstanding: 0, monthsOutstanding: 0 },
         competencies: [],
+        documentChecklist: createDefaultDocumentChecklist(),
         createdBy: actorUid,
       };
 
       await upsertSkmTrainee(newSkm, true);
       seenSkmDocIds.add(docId);
       skmImported++;
+      const skmMissing = getMissingProfileFields(newSkm);
+      if (skmMissing.length > 0 || newSkm.programmeNeedsReview) {
+        flaggedProfiles.push({
+          rowNumber,
+          track: 'SKM',
+          studentId: newSkm.studentId,
+          fullName: newSkm.fullName,
+          programmeCode: newSkm.programmeCode,
+          programmeNeedsReview: Boolean(newSkm.programmeNeedsReview),
+          programmeReviewNote: newSkm.programmeReviewNote || '',
+          missingFields: skmMissing,
+        });
+      }
     }
   }
 
@@ -590,6 +961,7 @@ export async function parseAndRouteCombinedUpload(
     diplomaImported,
     skmImported,
     skippedRows,
+    flaggedProfiles,
   };
 }
 

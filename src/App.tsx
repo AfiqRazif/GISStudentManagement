@@ -38,10 +38,12 @@ import { ALL_ROLES, canAccessSection, NavSectionKey, ROLE_LABELS } from './lib/r
 import {
   ensureUserProfile,
   fetchAcademicCalendars,
+  fetchAllUsers,
   fetchDiplomaStudents,
   fetchFeeSchedules,
   fetchInstitutionalSettings,
   fetchRefCounters,
+  fetchSkmBatches,
   fetchSkmTrainees,
   seedDemoGisData,
 } from './services/firestoreService';
@@ -52,6 +54,7 @@ import {
   FeeScheduleConfig,
   InstitutionalSettings,
   RefCounters,
+  SkmCohortBatch,
   SkmTrainee,
   UserAccount,
   UserRole,
@@ -89,6 +92,8 @@ export default function App() {
   const [feeSchedules, setFeeSchedules] = useState<FeeScheduleConfig[]>([]);
   const [diplomaStudents, setDiplomaStudents] = useState<DiplomaStudent[]>([]);
   const [skmTrainees, setSkmTrainees] = useState<SkmTrainee[]>([]);
+  const [skmBatches, setSkmBatches] = useState<SkmCohortBatch[]>([]);
+  const [staffUsers, setStaffUsers] = useState<UserAccount[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
@@ -105,13 +110,15 @@ export default function App() {
 
     setLoadingData(true);
     try {
-      const [inst, counters, cals, fees, dip, skm] = await Promise.all([
+      const [inst, counters, cals, fees, dip, skm, batches, users] = await Promise.all([
         fetchInstitutionalSettings(),
         fetchRefCounters(),
         fetchAcademicCalendars(),
         fetchFeeSchedules(),
         canReadDiploma ? fetchDiplomaStudents() : Promise.resolve([] as DiplomaStudent[]),
         canReadSkm ? fetchSkmTrainees() : Promise.resolve([] as SkmTrainee[]),
+        fetchSkmBatches(),
+        fetchAllUsers().catch(() => [] as UserAccount[]),
       ]);
       setSettings(inst);
       setRefCounters(counters);
@@ -119,6 +126,8 @@ export default function App() {
       setFeeSchedules(fees);
       setDiplomaStudents(dip);
       setSkmTrainees(skm);
+      setSkmBatches(batches);
+      setStaffUsers(users);
     } finally {
       setLoadingData(false);
     }
@@ -358,6 +367,8 @@ export default function App() {
                 currentUser={{ ...currentUser, role: effectiveRole }}
                 diplomaStudents={diplomaStudents}
                 skmTrainees={skmTrainees}
+                skmBatches={skmBatches}
+                staffUsers={staffUsers}
                 activeDipFee={activeDipFee}
                 activeSkmFee={activeSkmFee}
                 activeCalendar={activeCalendar}
@@ -380,6 +391,8 @@ export default function App() {
               <SkmRegistryModule
                 currentUser={{ ...currentUser, role: effectiveRole }}
                 trainees={skmTrainees}
+                skmBatches={skmBatches}
+                staffUsers={staffUsers}
                 activeFeeSchedule={activeSkmFee}
                 onRefresh={loadWorkspaceData}
                 onOpenDocument={handleOpenDocument}

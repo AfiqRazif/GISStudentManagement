@@ -1,8 +1,16 @@
 import React, { useState } from 'react';
 import { Download, Printer, Search, Edit3, CheckCircle2, AlertCircle, Trash2 } from 'lucide-react';
-import { DIPLOMA_PROGRAMMES_SEED } from '../data/seedDefaults';
-import { formatRM, inferDobFromNric, inferGenderFromNric } from '../lib/formatters';
-import { canApproveAppealsOrQuit, canEditDiplomaCore, canEditDiplomaIntakeOrContact } from '../lib/rbac';
+import { createDefaultDocumentChecklist, DIPLOMA_PROGRAMMES_SEED } from '../data/seedDefaults';
+import { addMonthsISO, formatRM, getMissingProfileFields, inferDobFromNric, inferGenderFromNric, isProfileActionNeeded } from '../lib/formatters';
+import {
+  canApproveAppealsOrQuit,
+  canEditDiplomaCore,
+  canEditDiplomaIntakeOrContact,
+  canManageDiplomaAcademicProgression,
+  canManageLoanDetails,
+  canUploadSectionOneDocs,
+} from '../lib/rbac';
+import { ExtractedStudentDocData } from '../services/documentExtractService';
 import { exportDiplomaEiptsExcel } from '../services/excelService';
 import { deleteDiplomaStudent, logAuditAction, upsertDiplomaStudent } from '../services/firestoreService';
 import {
@@ -11,8 +19,10 @@ import {
   DiplomaStudent,
   DocumentTemplateKey,
   FeeScheduleConfig,
+  HostelInfo,
   UserAccount,
 } from '../types/gis';
+import { SectionOneVaultPanel } from './SectionOneVaultPanel';
 
 interface DiplomaRegistryModuleProps {
   currentUser: UserAccount;
@@ -43,6 +53,7 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [programmeFilter, setProgrammeFilter] = useState<string>('ALL');
+  const [actionNeededOnly, setActionNeededOnly] = useState(false);
   const [editing, setEditing] = useState<Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> | null>(null);
   const [isNewRecord, setIsNewRecord] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -55,9 +66,13 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   const incentiveAmountDefault = activeFeeSchedule?.incentiveAmount ?? 4000;
   const scheduleVer = activeFeeSchedule?.versionCode || 'GIS/SY/V-OCT25';
 
+  const actionNeededCount = students.filter((s) => isProfileActionNeeded(s)).length;
+  const hasUnassigned = students.some((s) => s.programmeCode === 'UNASSIGNED');
+
   const filtered = students.filter((s) => {
     if (statusFilter !== 'ALL' && s.academicStatus !== statusFilter) return false;
     if (programmeFilter !== 'ALL' && s.programmeCode !== programmeFilter) return false;
+    if (actionNeededOnly && !isProfileActionNeeded(s)) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (
@@ -88,8 +103,13 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
       programmeCode: prog.shortCode,
       programmeName: prog.name,
       mqaCode: prog.mqaCode,
+      expectedEndDate: editing.dateStart ? addMonthsISO(editing.dateStart, (prog.semesters || 9) * 4) : editing.expectedEndDate,
+      scholarshipAmount: editing.scholarshipAmount || incentiveAmountDefault,
+      programmeNeedsReview: false,
+      programmeReviewNote: '',
       balances: {
         ...editing.balances,
+        registrationFee: editing.balances.registrationFee || regFeeDefault,
         uniformFee: prog.uniformFee,
         tuitionFee: prog.promoTuition,
       },
@@ -99,31 +119,94 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    if (editing.spmCredits < 3) {
+    const canManageAcademic = canManageDiplomaAcademicProgression(currentUser.role) || isNewRecord;
+    const canCore = canEditDiplomaCore(currentUser.role) || isNewRecord;
+    if (canManageAcademic && editing.spmCredits < 3) {
       setErr('Diploma entry requires minimum SPM pass with >= 3 credits.');
       return;
     }
+    const payloadToSave: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> =
+      canCore && editing.programmeCode !== 'UNASSIGNED'
+        ? { ...editing, programmeNeedsReview: false, programmeReviewNote: '' }
+        : editing;
+
     setSaving(true);
     setErr('');
     try {
-      await upsertDiplomaStudent(editing, isNewRecord);
+      await upsertDiplomaStudent(payloadToSave, isNewRecord);
       await logAuditAction({
         actorUid: currentUser.uid,
         actorEmail: currentUser.email,
         actorRole: currentUser.role,
         action: isNewRecord ? 'CREATE_DIPLOMA_STUDENT' : 'UPDATE_DIPLOMA_STUDENT',
         targetCollection: 'students_diploma',
-        targetId: editing.id,
-        summary: `${isNewRecord ? 'Enrolled' : 'Updated'} ${editing.studentId} — ${editing.fullName} (${editing.programmeCode})`,
+        targetId: payloadToSave.id,
+        summary: `${isNewRecord ? 'Enrolled' : 'Updated'} ${payloadToSave.studentId} — ${payloadToSave.fullName} (${payloadToSave.programmeCode})`,
       });
       setEditing(null);
-      setMsg(`Saved Diploma record for ${editing.fullName}.`);
+      setMsg(`Saved Diploma record for ${payloadToSave.fullName}.`);
       await onRefresh();
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Failed to save student.');
     } finally {
       setSaving(false);
     }
+  };
+
+  const applyExtractedToEditing = (data: ExtractedStudentDocData): string[] => {
+    if (!editing) return [];
+    const filled: string[] = [];
+    const next = { ...editing, guardian: { ...editing.guardian } };
+
+    if (!next.dob && data.dob) {
+      next.dob = data.dob;
+      filled.push('DOB');
+    }
+    if (!next.nationality && data.nationality) {
+      next.nationality = data.nationality;
+      filled.push('Nationality');
+    }
+    if (!next.race && data.race) {
+      next.race = data.race;
+      filled.push('Race');
+    }
+    if (!next.religion && data.religion) {
+      next.religion = data.religion;
+      filled.push('Religion');
+    }
+    if (!next.homeAddress && data.homeAddress) {
+      next.homeAddress = data.homeAddress;
+      filled.push('Home Address');
+    }
+    if (!next.guardian.nric && data.guardianNric) {
+      next.guardian.nric = data.guardianNric;
+      filled.push('Guardian NRIC');
+    }
+    if ((!next.guardian.name || next.guardian.name === 'PARENT / GUARDIAN') && data.guardianName) {
+      next.guardian.name = data.guardianName;
+      filled.push('Guardian Name');
+    }
+    if (!next.guardian.relationship && data.guardianRelationship) {
+      next.guardian.relationship = data.guardianRelationship;
+      filled.push('Guardian Relationship');
+    }
+    if (!next.guardian.address && (data.guardianAddress || data.homeAddress)) {
+      next.guardian.address = data.guardianAddress || data.homeAddress;
+      filled.push('Guardian Address');
+    }
+    if (
+      canManageDiplomaAcademicProgression(currentUser.role) &&
+      data.spmCredits > 0 &&
+      data.spmCredits > next.spmCredits
+    ) {
+      next.spmCredits = data.spmCredits;
+      filled.push('SPM Credits');
+    }
+
+    if (filled.length > 0) {
+      setEditing(next);
+    }
+    return filled;
   };
 
   const handleDelete = async (s: DiplomaStudent) => {
@@ -198,6 +281,7 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
           className="px-3 py-1.5 text-xs border border-slate-300 rounded bg-white"
         >
           <option value="ALL">All Programmes</option>
+          {hasUnassigned && <option value="UNASSIGNED">UNASSIGNED (Pending Review)</option>}
           {programmes.map((p) => (
             <option key={p.shortCode} value={p.shortCode}>{p.shortCode} — {p.name}</option>
           ))}
@@ -212,6 +296,18 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
             <option key={st} value={st}>{st}</option>
           ))}
         </select>
+        <button
+          type="button"
+          onClick={() => setActionNeededOnly((prev) => !prev)}
+          className={`px-3 py-1.5 text-xs font-medium rounded border cursor-pointer inline-flex items-center gap-1.5 ${
+            actionNeededOnly
+              ? 'bg-amber-100 border-amber-400 text-amber-950'
+              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <AlertCircle className={`w-3.5 h-3.5 ${actionNeededOnly ? 'text-amber-700' : 'text-amber-600'}`} />
+          Action Needed / Incomplete ({actionNeededCount})
+        </button>
       </div>
 
       {/* Data Grid */}
@@ -230,7 +326,9 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((s) => (
+              {filtered.map((s) => {
+                const missingFields = getMissingProfileFields(s);
+                return (
                 <tr key={s.id} className="border-b border-slate-100 hover:bg-slate-50">
                   <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">
                     {s.studentId}<span className="text-slate-400">{s.idSuffix}</span>
@@ -238,9 +336,31 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
                   <td className="py-2.5 px-3">
                     <div className="font-medium text-slate-900">{s.fullName}</div>
                     <div className="text-[11px] font-mono text-slate-500">{s.nricOrPassport} · {s.gender}</div>
+                    {(s.programmeNeedsReview || missingFields.length > 0) && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {s.programmeNeedsReview && (
+                          <span
+                            title={s.programmeReviewNote || 'Programme requires verification'}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-semibold text-amber-900"
+                          >
+                            Verify Programme
+                          </span>
+                        )}
+                        {missingFields.length > 0 && (
+                          <span
+                            title={`Missing: ${missingFields.join(', ')}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-medium text-amber-800"
+                          >
+                            Missing Contact ({missingFields.join(', ')})
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td className="py-2.5 px-3">
-                    <div className="font-semibold text-slate-900">{s.programmeCode}</div>
+                    <div className={`font-semibold ${s.programmeCode === 'UNASSIGNED' ? 'text-amber-800' : 'text-slate-900'}`} title={s.programmeReviewNote || s.programmeName}>
+                      {s.programmeCode}
+                    </div>
                     <div className="text-[11px] font-mono text-slate-500">{s.mqaCode}</div>
                   </td>
                   <td className="py-2.5 px-3">
@@ -274,7 +394,14 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
                       {canEditDiplomaIntakeOrContact(currentUser.role) && (
                         <button
                           type="button"
-                          onClick={() => { setIsNewRecord(false); setErr(''); setEditing({ ...s }); }}
+                          onClick={() => {
+                            setIsNewRecord(false);
+                            setErr('');
+                            setEditing({
+                              ...s,
+                              documentChecklist: createDefaultDocumentChecklist(s.documentChecklist),
+                            });
+                          }}
                           className="px-2 py-1 text-[11px] font-medium text-blue-700 border border-blue-200 rounded hover:bg-blue-50 cursor-pointer inline-flex items-center gap-1"
                         >
                           <Edit3 className="w-3 h-3" /> Edit
@@ -293,7 +420,8 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-500">
@@ -306,173 +434,266 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
         </div>
       </div>
 
-      {/* Edit / Create Modal */}
-      {editing && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <form
-            onSubmit={handleSave}
-            className="bg-white border border-slate-200 rounded-lg w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 space-y-5"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">
-                {isNewRecord ? 'New Diploma Student Intake' : `Edit Diploma Record — ${editing.studentId}`}
-              </h2>
-              <button type="button" onClick={() => setEditing(null)} className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer">
-                Close
-              </button>
-            </div>
+      {/* Edit Modal with Departmental Field Separation & Section I Vault */}
+      {editing && (() => {
+        const canCore = canEditDiplomaCore(currentUser.role) || isNewRecord;
+        const canIntakeContact = canEditDiplomaIntakeOrContact(currentUser.role) || isNewRecord;
+        const canAcademic = canManageDiplomaAcademicProgression(currentUser.role) || isNewRecord;
+        const canLoan = canManageLoanDetails(currentUser.role, 'DIPLOMA') || isNewRecord;
+        const canDocs = canUploadSectionOneDocs(currentUser.role);
+        const lockedClass = 'disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed';
 
-            {err && (
-              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded text-xs text-rose-900">{err}</div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Student ID</label>
-                <input required value={editing.studentId} onChange={(e) => setEditing({ ...editing, studentId: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Batch Suffix (e.g. /28)</label>
-                <input value={editing.idSuffix} onChange={(e) => setEditing({ ...editing, idSuffix: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">NRIC / Passport</label>
-                <input required value={editing.nricOrPassport} onChange={(e) => handleNricChange(e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Full Name (As Per IC)</label>
-                <input required value={editing.fullName} onChange={(e) => setEditing({ ...editing, fullName: e.target.value.toUpperCase() })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Gender</label>
-                <select value={editing.gender} onChange={(e) => setEditing({ ...editing, gender: e.target.value as 'MALE' | 'FEMALE' })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white">
-                  <option value="MALE">MALE</option>
-                  <option value="FEMALE">FEMALE</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Date of Birth</label>
-                <input type="date" value={editing.dob} onChange={(e) => setEditing({ ...editing, dob: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">SPM Credits (&ge; 3)</label>
-                <input type="number" min={0} max={15} value={editing.spmCredits} onChange={(e) => setEditing({ ...editing, spmCredits: Number(e.target.value) })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Phone</label>
-                <input value={editing.phone} onChange={(e) => setEditing({ ...editing, phone: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Email</label>
-                <input type="email" value={editing.email} onChange={(e) => setEditing({ ...editing, email: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded" />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Home Address</label>
-                <input value={editing.homeAddress} onChange={(e) => setEditing({ ...editing, homeAddress: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded" />
-              </div>
-            </div>
-
-            <div className="border-t border-slate-200 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Programme</label>
-                <select value={editing.programmeCode} onChange={(e) => handleProgrammeChange(e.target.value)} disabled={!canEditDiplomaCore(currentUser.role) && !isNewRecord} className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white">
-                  {programmes.map((p) => (
-                    <option key={p.shortCode} value={p.shortCode}>{p.shortCode} — {p.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Intake Session</label>
-                <input value={editing.intakeSession} onChange={(e) => setEditing({ ...editing, intakeSession: e.target.value })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Current Part (1–11)</label>
-                <input type="number" min={1} max={11} value={editing.currentPart} onChange={(e) => setEditing({ ...editing, currentPart: Number(e.target.value) })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Academic Status</label>
-                <select value={editing.academicStatus} onChange={(e) => setEditing({ ...editing, academicStatus: e.target.value as DiplomaAcademicStatus })} disabled={!canEditDiplomaCore(currentUser.role) && !isNewRecord} className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white">
-                  {STATUS_OPTIONS.map((st) => <option key={st} value={st}>{st}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">e-IPTS Sync</label>
-                <select value={editing.eiptsSyncStatus} onChange={(e) => setEditing({ ...editing, eiptsSyncStatus: e.target.value as 'SYNCED' | 'PENDING_QUARTERLY_UPDATE' })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white">
-                  <option value="SYNCED">SYNCED</option>
-                  <option value="PENDING_QUARTERLY_UPDATE">PENDING_QUARTERLY_UPDATE</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Funding Mode</label>
-                <select value={editing.fundingMode} onChange={(e) => setEditing({ ...editing, fundingMode: e.target.value as DiplomaStudent['fundingMode'] })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white">
-                  <option value="PTPTN">PTPTN Loan</option>
-                  <option value="CASH_FULL">Cash (Full Payment)</option>
-                  <option value="CASH_INSTALLMENT">Cash (Installment)</option>
-                  <option value="SPONSORED">Sponsored</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">PTPTN Status</label>
-                <select value={editing.ptptnStatus} onChange={(e) => setEditing({ ...editing, ptptnStatus: e.target.value as DiplomaStudent['ptptnStatus'] })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white">
-                  <option value="NEW">NEW</option>
-                  <option value="EXISTING">EXISTING</option>
-                  <option value="FULLY_RECEIVED">FULLY_RECEIVED</option>
-                  <option value="FAILED">FAILED</option>
-                  <option value="INACTIVE">INACTIVE</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Approved PTPTN Loan (RM)</label>
-                <input type="number" value={editing.approvedLoanAmount} onChange={(e) => setEditing({ ...editing, approvedLoanAmount: Number(e.target.value) })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Scholarship ({editing.scholarshipName || 'Grant'})</label>
-                <input type="number" value={editing.scholarshipAmount} onChange={(e) => setEditing({ ...editing, scholarshipAmount: Number(e.target.value) })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-            </div>
-
-            <div className="border-t border-slate-200 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Guardian Name</label>
-                <input required value={editing.guardian.name} onChange={(e) => setEditing({ ...editing, guardian: { ...editing.guardian, name: e.target.value.toUpperCase() } })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Guardian NRIC</label>
-                <input value={editing.guardian.nric} onChange={(e) => setEditing({ ...editing, guardian: { ...editing.guardian, nric: e.target.value } })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Guardian Phone</label>
-                <input value={editing.guardian.phone} onChange={(e) => setEditing({ ...editing, guardian: { ...editing.guardian, phone: e.target.value } })} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
-              </div>
-            </div>
-
-            {canApproveAppealsOrQuit(currentUser.role, 'DIPLOMA') && (
-              <div className="border-t border-slate-200 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 p-3 rounded">
-                <label className="inline-flex items-center gap-2 font-medium text-slate-800">
-                  <input type="checkbox" checked={editing.appeals.academicAppealApproved} onChange={(e) => setEditing({ ...editing, appeals: { ...editing.appeals, academicAppealApproved: e.target.checked } })} />
-                  Approve Academic Attendance Appeal
-                </label>
-                <label className="inline-flex items-center gap-2 font-medium text-slate-800">
-                  <input type="checkbox" checked={editing.appeals.financeAppealApproved} onChange={(e) => setEditing({ ...editing, appeals: { ...editing.appeals, financeAppealApproved: e.target.checked } })} />
-                  Approve Finance Arrears Appeal
-                </label>
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+            <form
+              onSubmit={handleSave}
+              className="bg-white border border-slate-200 rounded-lg w-full max-w-4xl max-h-[90vh] overflow-y-auto p-6 space-y-5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                 <div>
-                  <input placeholder="Finance appeal remarks" value={editing.appeals.financeRemarks} onChange={(e) => setEditing({ ...editing, appeals: { ...editing.appeals, financeRemarks: e.target.value } })} className="w-full px-2.5 py-1 border border-slate-300 rounded bg-white" />
+                  <h2 className="text-base font-semibold text-slate-900">
+                    {isNewRecord ? 'New Diploma Student Intake' : `Edit Diploma Record — ${editing.studentId}`}
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Departmental permissions active: Front Office (Contact/Guardian/Section I Docs), Diploma Admin (Academic &amp; PTPTN Loan).
+                  </p>
+                </div>
+                <button type="button" onClick={() => setEditing(null)} className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer">
+                  Close
+                </button>
+              </div>
+
+              {err && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded text-xs text-rose-900">{err}</div>
+              )}
+
+              {/* Front Office / Intake Contact & Demographics */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Student ID</label>
+                  <input required disabled={!canCore} value={editing.studentId} onChange={(e) => setEditing({ ...editing, studentId: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Batch Suffix (e.g. /31)</label>
+                  <input disabled={!canCore} value={editing.idSuffix} onChange={(e) => setEditing({ ...editing, idSuffix: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">NRIC / Passport</label>
+                  <input required disabled={!canCore} value={editing.nricOrPassport} onChange={(e) => handleNricChange(e.target.value)} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-700 mb-1">Full Name (As Per IC)</label>
+                  <input required disabled={!canIntakeContact} value={editing.fullName} onChange={(e) => setEditing({ ...editing, fullName: e.target.value.toUpperCase() })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Gender</label>
+                  <select disabled={!canIntakeContact} value={editing.gender} onChange={(e) => setEditing({ ...editing, gender: e.target.value as 'MALE' | 'FEMALE' })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white ${lockedClass}`}>
+                    <option value="MALE">MALE</option>
+                    <option value="FEMALE">FEMALE</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Date of Birth</label>
+                  <input type="date" disabled={!canIntakeContact} value={editing.dob} onChange={(e) => setEditing({ ...editing, dob: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Nationality</label>
+                  <input disabled={!canIntakeContact} value={editing.nationality} onChange={(e) => setEditing({ ...editing, nationality: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Race</label>
+                    <input disabled={!canIntakeContact} value={editing.race} onChange={(e) => setEditing({ ...editing, race: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Religion</label>
+                    <input disabled={!canIntakeContact} value={editing.religion} onChange={(e) => setEditing({ ...editing, religion: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Phone</label>
+                  <input disabled={!canIntakeContact} value={editing.phone} onChange={(e) => setEditing({ ...editing, phone: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Email</label>
+                  <input type="email" disabled={!canIntakeContact} value={editing.email} onChange={(e) => setEditing({ ...editing, email: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Hostel Status</label>
+                  <select disabled={!canIntakeContact} value={editing.hostel.status} onChange={(e) => setEditing({ ...editing, hostel: { ...editing.hostel, status: e.target.value as HostelInfo['status'] } })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white ${lockedClass}`}>
+                    <option value="OWN_ACCOMMODATION">Own Accommodation</option>
+                    <option value="IN_HOSTEL">GIS Hostel</option>
+                    <option value="CHECKED_OUT">Checked Out</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block font-medium text-slate-700 mb-1">Home Address</label>
+                  <input disabled={!canIntakeContact} value={editing.homeAddress} onChange={(e) => setEditing({ ...editing, homeAddress: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
                 </div>
               </div>
-            )}
 
-            <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
-              <button type="button" onClick={() => setEditing(null)} className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded hover:bg-slate-50 cursor-pointer">
-                Cancel
-              </button>
-              <button type="submit" disabled={saving} className="px-5 py-2 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
-                {saving ? 'Saving...' : 'Save Diploma Record'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              {/* Diploma Academic & e-IPTS Progression */}
+              <div className="border-t border-slate-200 pt-4 space-y-2">
+                <div className="text-xs font-semibold text-slate-800">
+                  Diploma Academic &amp; e-IPTS Progression {!canAcademic && <span className="font-normal text-slate-500">(Diploma Officer / Admin Only)</span>}
+                </div>
+                {editing.programmeNeedsReview && (
+                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-amber-950">
+                    <div>
+                      <span className="font-semibold">Programme Verification Needed:</span>{' '}
+                      <span>{editing.programmeReviewNote || 'Migrated programme was fuzzy-matched or unassigned.'}</span>
+                    </div>
+                    {canCore && editing.programmeCode !== 'UNASSIGNED' && (
+                      <button
+                        type="button"
+                        onClick={() => setEditing({ ...editing, programmeNeedsReview: false, programmeReviewNote: '' })}
+                        className="px-2.5 py-1 text-[11px] font-medium bg-amber-600 text-white rounded hover:bg-amber-700 cursor-pointer shrink-0"
+                      >
+                        Confirm Programme
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Programme</label>
+                    <select value={editing.programmeCode} onChange={(e) => handleProgrammeChange(e.target.value)} disabled={!canCore} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white ${lockedClass}`}>
+                      {editing.programmeCode === 'UNASSIGNED' && (
+                        <option value="UNASSIGNED" disabled>UNASSIGNED — Select Verified Programme</option>
+                      )}
+                      {programmes.map((p) => (
+                        <option key={p.shortCode} value={p.shortCode}>{p.shortCode} — {p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Intake Session</label>
+                    <input disabled={!canCore} value={editing.intakeSession} onChange={(e) => setEditing({ ...editing, intakeSession: e.target.value })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">SPM Credits (&ge; 3)</label>
+                    <input type="number" min={0} max={15} disabled={!canAcademic} value={editing.spmCredits} onChange={(e) => setEditing({ ...editing, spmCredits: Number(e.target.value) })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Current Part (1–11)</label>
+                    <input type="number" min={1} max={11} disabled={!canAcademic} value={editing.currentPart} onChange={(e) => setEditing({ ...editing, currentPart: Number(e.target.value) })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Academic Status</label>
+                    <select value={editing.academicStatus} onChange={(e) => setEditing({ ...editing, academicStatus: e.target.value as DiplomaAcademicStatus })} disabled={!canCore} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white ${lockedClass}`}>
+                      {STATUS_OPTIONS.map((st) => <option key={st} value={st}>{st}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">e-IPTS Sync</label>
+                    <select disabled={!canAcademic} value={editing.eiptsSyncStatus} onChange={(e) => setEditing({ ...editing, eiptsSyncStatus: e.target.value as 'SYNCED' | 'PENDING_QUARTERLY_UPDATE' })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white ${lockedClass}`}>
+                      <option value="SYNCED">SYNCED</option>
+                      <option value="PENDING_QUARTERLY_UPDATE">PENDING_QUARTERLY_UPDATE</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Loan & Sponsorship Unit */}
+              <div className="border-t border-slate-200 pt-4 space-y-2">
+                <div className="text-xs font-semibold text-slate-800">
+                  PTPTN Loan &amp; Sponsorship {!canLoan && <span className="font-normal text-slate-500">(Loan / Diploma Admin Only)</span>}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Funding Mode</label>
+                    <select disabled={!canLoan} value={editing.fundingMode} onChange={(e) => setEditing({ ...editing, fundingMode: e.target.value as DiplomaStudent['fundingMode'] })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white ${lockedClass}`}>
+                      <option value="PTPTN">PTPTN Loan</option>
+                      <option value="CASH_FULL">Cash (Full Payment)</option>
+                      <option value="CASH_INSTALLMENT">Cash (Installment)</option>
+                      <option value="SPONSORED">Sponsored</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">PTPTN Status</label>
+                    <select disabled={!canLoan} value={editing.ptptnStatus} onChange={(e) => setEditing({ ...editing, ptptnStatus: e.target.value as DiplomaStudent['ptptnStatus'] })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white ${lockedClass}`}>
+                      <option value="NEW">NEW</option>
+                      <option value="EXISTING">EXISTING</option>
+                      <option value="FULLY_RECEIVED">FULLY_RECEIVED</option>
+                      <option value="FAILED">FAILED</option>
+                      <option value="INACTIVE">INACTIVE</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Approved PTPTN Loan (RM)</label>
+                    <input type="number" disabled={!canLoan} value={editing.approvedLoanAmount} onChange={(e) => setEditing({ ...editing, approvedLoanAmount: Number(e.target.value) })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Scholarship ({editing.scholarshipName || 'Grant'})</label>
+                    <input type="number" disabled={!canLoan} value={editing.scholarshipAmount} onChange={(e) => setEditing({ ...editing, scholarshipAmount: Number(e.target.value) })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                  </div>
+                </div>
+              </div>
+
+              {/* Guardian Details */}
+              <div className="border-t border-slate-200 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Guardian Name</label>
+                  <input disabled={!canIntakeContact} value={editing.guardian.name} onChange={(e) => setEditing({ ...editing, guardian: { ...editing.guardian, name: e.target.value.toUpperCase() } })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Guardian NRIC</label>
+                  <input disabled={!canIntakeContact} value={editing.guardian.nric} onChange={(e) => setEditing({ ...editing, guardian: { ...editing.guardian, nric: e.target.value } })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Guardian Phone</label>
+                  <input disabled={!canIntakeContact} value={editing.guardian.phone} onChange={(e) => setEditing({ ...editing, guardian: { ...editing.guardian, phone: e.target.value } })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono ${lockedClass}`} />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Relationship</label>
+                  <input disabled={!canIntakeContact} value={editing.guardian.relationship} onChange={(e) => setEditing({ ...editing, guardian: { ...editing.guardian, relationship: e.target.value } })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-700 mb-1">Guardian Address</label>
+                  <input disabled={!canIntakeContact} value={editing.guardian.address} onChange={(e) => setEditing({ ...editing, guardian: { ...editing.guardian, address: e.target.value } })} className={`w-full px-2.5 py-1.5 border border-slate-300 rounded ${lockedClass}`} />
+                </div>
+              </div>
+
+              {canApproveAppealsOrQuit(currentUser.role, 'DIPLOMA') && (
+                <div className="border-t border-slate-200 pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 p-3 rounded">
+                  <label className="inline-flex items-center gap-2 font-medium text-slate-800">
+                    <input type="checkbox" checked={editing.appeals.academicAppealApproved} onChange={(e) => setEditing({ ...editing, appeals: { ...editing.appeals, academicAppealApproved: e.target.checked } })} />
+                    Approve Academic Attendance Appeal
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-medium text-slate-800">
+                    <input type="checkbox" checked={editing.appeals.financeAppealApproved} onChange={(e) => setEditing({ ...editing, appeals: { ...editing.appeals, financeAppealApproved: e.target.checked } })} />
+                    Approve Finance Arrears Appeal
+                  </label>
+                  <div>
+                    <input placeholder="Finance appeal remarks" value={editing.appeals.financeRemarks} onChange={(e) => setEditing({ ...editing, appeals: { ...editing.appeals, financeRemarks: e.target.value } })} className="w-full px-2.5 py-1 border border-slate-300 rounded bg-white" />
+                  </div>
+                </div>
+              )}
+
+              {/* Section I Document Checklist & Digital File Vault */}
+              <SectionOneVaultPanel
+                studentDocId={editing.id}
+                track="DIPLOMA"
+                checklist={createDefaultDocumentChecklist(editing.documentChecklist)}
+                actorEmail={currentUser.email}
+                canEdit={canDocs}
+                canFillProfileFields={canIntakeContact}
+                onChangeChecklist={(nextChecklist) => setEditing({ ...editing, documentChecklist: nextChecklist })}
+                onApplyExtractedData={applyExtractedToEditing}
+              />
+
+              <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
+                <button type="button" onClick={() => setEditing(null)} className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded hover:bg-slate-50 cursor-pointer">
+                  Cancel
+                </button>
+                <button type="submit" disabled={saving} className="px-5 py-2 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
+                  {saving ? 'Saving...' : 'Save Diploma Record'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
     </div>
   );
 };

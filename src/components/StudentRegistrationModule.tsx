@@ -2,16 +2,25 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileSpreadsheet,
   FileText,
+  FolderUp,
   GraduationCap,
   RefreshCw,
+  ScanLine,
+  Sparkles,
   Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
-import { DIPLOMA_PROGRAMMES_SEED, SKM_PROGRAMMES_SEED } from '../data/seedDefaults';
+import {
+  createDefaultDocumentChecklist,
+  DIPLOMA_PROGRAMMES_SEED,
+  SKM_PROGRAMMES_SEED,
+} from '../data/seedDefaults';
 import {
   addMonthsISO,
   computeAge,
@@ -19,7 +28,15 @@ import {
   inferDobFromNric,
   inferGenderFromNric,
 } from '../lib/formatters';
-import { canEditDiplomaIntakeOrContact, canEditSkmIntakeOrContact } from '../lib/rbac';
+import {
+  canEditDiplomaIntakeOrContact,
+  canEditSkmIntakeOrContact,
+  canManageLoanDetails,
+} from '../lib/rbac';
+import {
+  extractStudentDetailsFromDocs,
+  fileToExtractPayload,
+} from '../services/documentExtractService';
 import {
   CombinedUploadResult,
   exportCombinedUploadTemplate,
@@ -34,15 +51,20 @@ import {
   DocumentTemplateKey,
   FeeScheduleConfig,
   HostelInfo,
+  SkmCohortBatch,
   SkmProgrammeRule,
   SkmTrainee,
   UserAccount,
 } from '../types/gis';
+import { countBatchEnrolled } from './SkmBatchCohortsPanel';
+import { StudentFolderImportTab } from './StudentFolderImportTab';
 
 interface StudentRegistrationModuleProps {
   currentUser: UserAccount;
   diplomaStudents: DiplomaStudent[];
   skmTrainees: SkmTrainee[];
+  skmBatches?: SkmCohortBatch[];
+  staffUsers?: UserAccount[];
   activeDipFee?: FeeScheduleConfig;
   activeSkmFee?: FeeScheduleConfig;
   activeCalendar?: AcademicCalendarConfig;
@@ -50,7 +72,7 @@ interface StudentRegistrationModuleProps {
   onOpenDocument: (track: 'DIPLOMA' | 'SKM', studentDocId: string, template: DocumentTemplateKey) => void;
 }
 
-type RegTab = 'SINGLE' | 'BULK';
+type RegTab = 'SINGLE' | 'BULK' | 'FOLDER';
 
 function generateSuggestedStudentId(track: 'DIPLOMA' | 'SKM', progCode: string): string {
   const yy = new Date().getFullYear().toString().slice(-2);
@@ -64,6 +86,8 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
   currentUser,
   diplomaStudents,
   skmTrainees,
+  skmBatches = [],
+  staffUsers = [],
   activeDipFee,
   activeSkmFee,
   activeCalendar,
@@ -72,6 +96,14 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
 }) => {
   const canRegisterDiploma = canEditDiplomaIntakeOrContact(currentUser.role);
   const canRegisterSkm = canEditSkmIntakeOrContact(currentUser.role);
+  const canManageDipLoan = canManageLoanDetails(currentUser.role, 'DIPLOMA');
+
+  const ppCandidates = staffUsers
+    .filter((u) => u.status === 'ACTIVE' && (u.role === 'PP' || u.role === 'SKM_COORDINATOR'))
+    .sort((a, b) => {
+      if (a.role !== b.role) return a.role === 'PP' ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
 
   const dipProgrammes =
     (activeDipFee?.programmes as DiplomaProgrammeRule[] | undefined)?.length
@@ -92,6 +124,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
 
   const [tab, setTab] = useState<RegTab>('SINGLE');
   const [track, setTrack] = useState<'DIPLOMA' | 'SKM'>(canRegisterDiploma ? 'DIPLOMA' : 'SKM');
+  const [showOptional, setShowOptional] = useState(false);
 
   useEffect(() => {
     if (track === 'DIPLOMA' && !canRegisterDiploma && canRegisterSkm) {
@@ -101,27 +134,38 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
     }
   }, [track, canRegisterDiploma, canRegisterSkm]);
 
-  // Shared Intake State
+  // AI IC/Document Scanner State
+  const [scanningDocs, setScanningDocs] = useState(false);
+  const [scanFilesLabel, setScanFilesLabel] = useState<string[]>([]);
+  const [scanSuccessMsg, setScanSuccessMsg] = useState('');
+  const [scanErrorMsg, setScanErrorMsg] = useState('');
+
+  // Compulsory + Core Shared Intake State
   const [studentId, setStudentId] = useState<string>(() =>
-    generateSuggestedStudentId(canRegisterDiploma ? 'DIPLOMA' : 'SKM', canRegisterDiploma ? dipProgrammes[0].shortCode : skmProgrammes[0].code)
+    generateSuggestedStudentId(
+      canRegisterDiploma ? 'DIPLOMA' : 'SKM',
+      canRegisterDiploma ? dipProgrammes[0].shortCode : skmProgrammes[0].code
+    )
   );
   const [fullName, setFullName] = useState('');
   const [nricOrPassport, setNricOrPassport] = useState('');
+  const [phone, setPhone] = useState('');
+  const [guardianName, setGuardianName] = useState('');
+  const [guardianPhone, setGuardianPhone] = useState('');
+
+  // Optional / Auto-Filled Shared State
   const [gender, setGender] = useState<'MALE' | 'FEMALE'>('MALE');
   const [dob, setDob] = useState('');
   const [nationality, setNationality] = useState('Malaysian');
   const [race, setRace] = useState('Melayu');
   const [religion, setReligion] = useState('Islam');
-  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [homeAddress, setHomeAddress] = useState('');
   const [hostelStatus, setHostelStatus] = useState<HostelInfo['status']>('OWN_ACCOMMODATION');
 
-  // Shared Guardian State
-  const [guardianName, setGuardianName] = useState('');
+  // Optional Guardian State
   const [guardianNric, setGuardianNric] = useState('');
-  const [guardianRel, setGuardianRel] = useState('Father');
-  const [guardianPhone, setGuardianPhone] = useState('');
+  const [guardianRel, setGuardianRel] = useState('Parent');
   const [guardianHomePhone, setGuardianHomePhone] = useState('');
   const [guardianEmail, setGuardianEmail] = useState('');
   const [guardianAddress, setGuardianAddress] = useState('');
@@ -137,8 +181,10 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
 
   // SKM-Specific State
   const [skmProgCode, setSkmProgCode] = useState(skmProgrammes[0]?.code || 'S1');
-  const [skmIntakeYear, setSkmIntakeYear] = useState<number>(new Date().getFullYear());
-  const [batchNumber, setBatchNumber] = useState('7th Batch');
+  const [batchNumber, setBatchNumber] = useState(() => skmBatches[0]?.batchLabel || 'Batch 1');
+  const [customSkmBatch, setCustomSkmBatch] = useState(false);
+  const [assignedPpUid, setAssignedPpUid] = useState(() => skmBatches[0]?.leadPpUid || '');
+  const [assignedPpName, setAssignedPpName] = useState(() => skmBatches[0]?.leadPpName || '');
   const [skmDateStart, setSkmDateStart] = useState('2026-08-03');
   const [academicQual, setAcademicQual] = useState('SPM');
   const [myspikeId, setMyspikeId] = useState('');
@@ -196,6 +242,91 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
     if (d) setDob(d);
   };
 
+  const handleAiDocScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (fileList.length === 0) return;
+
+    if (fileList.length > 4) {
+      setScanErrorMsg('Please select at most 4 scanned files (e.g. Student IC, Parent IC, SPM Slip).');
+      return;
+    }
+
+    setScanningDocs(true);
+    setScanErrorMsg('');
+    setScanSuccessMsg('');
+    setScanFilesLabel(fileList.map((f) => f.name));
+
+    try {
+      const payloads = await Promise.all(fileList.map((f) => fileToExtractPayload(f)));
+      const extracted = await extractStudentDetailsFromDocs({ files: payloads });
+
+      const filledFields: string[] = [];
+      if (extracted.fullName) {
+        setFullName(extracted.fullName);
+        filledFields.push('Full Name');
+      }
+      if (extracted.nricOrPassport) {
+        handleNricChange(extracted.nricOrPassport);
+        filledFields.push('NRIC / Passport');
+      }
+      if (extracted.dob) {
+        setDob(extracted.dob);
+      }
+      if (extracted.gender) {
+        setGender(extracted.gender);
+      }
+      if (extracted.nationality) {
+        setNationality(extracted.nationality);
+        filledFields.push('Nationality');
+      }
+      if (extracted.race) {
+        setRace(extracted.race);
+        filledFields.push('Race');
+      }
+      if (extracted.religion) {
+        setReligion(extracted.religion);
+        filledFields.push('Religion');
+      }
+      if (extracted.homeAddress) {
+        setHomeAddress(extracted.homeAddress);
+        filledFields.push('Home Address');
+      }
+      if (extracted.spmCredits > 0) {
+        setSpmCredits(extracted.spmCredits);
+        filledFields.push(`SPM Credits (${extracted.spmCredits})`);
+      }
+      if (extracted.academicQual) {
+        setAcademicQual(extracted.academicQual);
+      }
+      if (extracted.guardianName) {
+        setGuardianName(extracted.guardianName);
+        filledFields.push('Guardian Name');
+      }
+      if (extracted.guardianNric) {
+        setGuardianNric(extracted.guardianNric);
+        filledFields.push('Guardian NRIC');
+      }
+      if (extracted.guardianRelationship) {
+        setGuardianRel(extracted.guardianRelationship);
+      }
+      if (extracted.guardianAddress) {
+        setGuardianAddress(extracted.guardianAddress);
+      }
+
+      setShowOptional(true);
+      setScanSuccessMsg(
+        filledFields.length > 0
+          ? `Scanned ${fileList.length} document(s) and auto-filled: ${filledFields.join(', ')}. Please verify before saving.`
+          : `Scanned ${fileList.length} document(s), but no clear MyKad or SPM fields were detected. You may type them manually.`
+      );
+    } catch (err) {
+      setScanErrorMsg(err instanceof Error ? err.message : 'Failed to extract details from documents.');
+    } finally {
+      setScanningDocs(false);
+    }
+  };
+
   const resetFormForNext = (activeTrack: 'DIPLOMA' | 'SKM') => {
     setStudentId(
       generateSuggestedStudentId(
@@ -209,16 +340,24 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
     setPhone('');
     setEmail('');
     setHomeAddress('');
+    setNationality('Malaysian');
+    setRace('Melayu');
+    setReligion('Islam');
     setGuardianName('');
     setGuardianNric('');
     setGuardianPhone('');
     setGuardianHomePhone('');
     setGuardianEmail('');
     setGuardianAddress('');
+    setSpmCredits(3);
+    setAcademicQual('SPM');
     setMyspikeId('');
     setOkuStatus('NO');
     setOkuDetails('');
     setApprovedLoanAmount(0);
+    setScanFilesLabel([]);
+    setScanSuccessMsg('');
+    setScanErrorMsg('');
   };
 
   const handleSingleSubmit = async (e: React.FormEvent) => {
@@ -229,23 +368,27 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
     const sanitizedSid = sid.replace(/[^a-zA-Z0-9_-]/g, '');
     const cleanName = fullName.trim().toUpperCase();
     const cleanNric = nricOrPassport.trim();
+    const cleanPhone = phone.trim();
+    const rawGuardianName = guardianName.trim().toUpperCase();
+    const cleanGuardianName = rawGuardianName === 'PARENT / GUARDIAN' ? '' : rawGuardianName;
+    const cleanGuardianPhone = guardianPhone.trim();
 
     if (!sid || !sanitizedSid) {
       setErrorMsg('Please enter a valid alphanumeric Student ID.');
       return;
     }
     if (!cleanName || !cleanNric) {
-      setErrorMsg('Full Name and NRIC / Passport are required.');
-      return;
-    }
-    if (!guardianName.trim()) {
-      setErrorMsg('Guardian Name is required for official intake documents.');
+      setErrorMsg('Full Name and NRIC / Passport are compulsory.');
       return;
     }
 
     if (track === 'DIPLOMA') {
       if (!canRegisterDiploma) {
         setErrorMsg('Your current role does not have permission to register Diploma students.');
+        return;
+      }
+      if (!intakeSession.trim() || !dipDateStart) {
+        setErrorMsg('Intake / Session and Registration Date are compulsory for Diploma intake.');
         return;
       }
       const docId = `dip_${sanitizedSid}`.slice(0, 128);
@@ -273,14 +416,14 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
           race: race.trim() || 'Melayu',
           religion: religion.trim() || 'Islam',
           okuStatus,
-          phone: phone.trim(),
+          phone: cleanPhone,
           email: email.trim(),
           homeAddress: homeAddress.trim(),
           spmCredits,
           programmeCode: selectedDipProg.shortCode,
           programmeName: selectedDipProg.name,
           mqaCode: selectedDipProg.mqaCode,
-          intakeSession: intakeSession.trim() || 'APRIL 2026',
+          intakeSession: intakeSession.trim(),
           dateStart: dipDateStart,
           expectedEndDate: computedDipEnd || dipDateStart,
           currentPart: 1,
@@ -288,17 +431,17 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
           eiptsSyncStatus: 'PENDING_QUARTERLY_UPDATE',
           feeScheduleVersion: dipScheduleVer,
           guardian: {
-            name: guardianName.trim().toUpperCase(),
+            name: cleanGuardianName,
             nric: guardianNric.trim(),
             relationship: guardianRel.trim() || 'Parent',
-            phone: guardianPhone.trim(),
+            phone: cleanGuardianPhone,
             homePhone: guardianHomePhone.trim(),
             email: guardianEmail.trim(),
             address: guardianAddress.trim() || homeAddress.trim(),
           },
           fundingMode: dipFundingMode,
           ptptnStatus: dipFundingMode === 'PTPTN' ? 'NEW' : 'INACTIVE',
-          approvedLoanAmount: dipFundingMode === 'PTPTN' ? approvedLoanAmount : 0,
+          approvedLoanAmount: dipFundingMode === 'PTPTN' && canManageDipLoan ? approvedLoanAmount : 0,
           scholarshipName: dipIncentiveName,
           scholarshipAmount: dipIncentiveAmt,
           balances: {
@@ -326,6 +469,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
             monthsOutstanding: 0,
           },
           subjects: [],
+          documentChecklist: createDefaultDocumentChecklist(),
           createdBy: currentUser.uid,
         };
 
@@ -359,6 +503,10 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
         setErrorMsg('Your current role does not have permission to register SKM trainees.');
         return;
       }
+      if (!batchNumber.trim() || !skmDateStart) {
+        setErrorMsg('Batch / Intake and Registration Date are compulsory for SKM intake.');
+        return;
+      }
       const docId = `skm_${sanitizedSid}`.slice(0, 128);
       if (skmTrainees.some((t) => t.id === docId)) {
         setErrorMsg(`Student ID "${sid}" already exists in the SKM registry.`);
@@ -385,6 +533,12 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
       setSubmitting(true);
       try {
         const cleanMyspike = myspikeId.trim();
+        const parsedYear = Number(skmDateStart.slice(0, 4));
+        const derivedIntakeYear =
+          Number.isFinite(parsedYear) && parsedYear >= 2020 && parsedYear <= 2040
+            ? parsedYear
+            : new Date().getFullYear();
+
         const record: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
           id: docId,
           studentId: sid.slice(0, 40),
@@ -398,15 +552,17 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
           academicQual: academicQual.trim() || 'SPM',
           okuStatus,
           okuDetails: okuStatus === 'YES' ? okuDetails.trim() : '',
-          phone: phone.trim(),
+          phone: cleanPhone,
           email: email.trim(),
           homeAddress: homeAddress.trim(),
           programmeCode: selectedSkmProg.code,
           programmeName: selectedSkmProg.name,
           nossCode: selectedSkmProg.nossCode,
           tahap: selectedSkmProg.tahap,
-          intakeYear: skmIntakeYear,
-          batchNumber: batchNumber.trim() || '7th Batch',
+          intakeYear: derivedIntakeYear,
+          batchNumber: batchNumber.trim(),
+          assignedPpUid: assignedPpUid.trim(),
+          assignedPpName: assignedPpName.trim(),
           classroomMonths: selectedSkmProg.classroomMonths,
           liMonths: selectedSkmProg.liMonths,
           dateStart: skmDateStart,
@@ -419,10 +575,10 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
           trainingStatus: 'ACTIVE_GIS',
           feeScheduleVersion: skmScheduleVer,
           guardian: {
-            name: guardianName.trim().toUpperCase(),
+            name: cleanGuardianName,
             nric: guardianNric.trim(),
             relationship: guardianRel.trim() || 'Parent',
-            phone: guardianPhone.trim(),
+            phone: cleanGuardianPhone,
             homePhone: guardianHomePhone.trim(),
             email: guardianEmail.trim(),
             address: guardianAddress.trim() || homeAddress.trim(),
@@ -452,6 +608,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
             monthsOutstanding: 0,
           },
           competencies: [],
+          documentChecklist: createDefaultDocumentChecklist(),
           createdBy: currentUser.uid,
         };
 
@@ -535,11 +692,11 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Student Registration Hub</h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Unified intake counter for Diploma (MQA) and SKM (JPK) applicants — single entry or combined Excel upload.
+            Fast intake counter for Offer Letters, Aku Janji, and Akuan Berkanun — loan, academic, and Section I (GIS/SR08/APP24) files can be completed later by department officers.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md self-start shrink-0">
           <button
             type="button"
             onClick={() => setTab('SINGLE')}
@@ -547,7 +704,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
               tab === 'SINGLE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <UserPlus className="w-3.5 h-3.5" /> Single Student Registration
+            <UserPlus className="w-3.5 h-3.5" /> Single Student Intake
           </button>
           <button
             type="button"
@@ -557,6 +714,15 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
             }`}
           >
             <FileSpreadsheet className="w-3.5 h-3.5" /> Combined Bulk Upload
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('FOLDER')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded cursor-pointer ${
+              tab === 'FOLDER' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FolderUp className="w-3.5 h-3.5" /> Scan Student Folder (AI)
           </button>
         </div>
       </div>
@@ -632,6 +798,58 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
             </div>
           )}
 
+          {/* AI Scan Student & Parent IC Upload Box */}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <ScanLine className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                    Scan Student &amp; Parent IC to Auto-Fill
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Drop 1–4 scanned PDF/JPG/PNG/WEBP files (Student MyKad front/back, Parent/Guardian IC, or SPM slip) to auto-populate intake and demographic fields.
+                  </p>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 cursor-pointer shrink-0">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{scanningDocs ? 'Scanning Documents...' : 'Select 1–4 IC / SPM Files'}</span>
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                  disabled={scanningDocs}
+                  onChange={handleAiDocScan}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {scanFilesLabel.length > 0 && (
+              <div className="text-[11px] font-mono text-slate-600">
+                Files: {scanFilesLabel.join(' · ')}
+              </div>
+            )}
+
+            {scanSuccessMsg && (
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded flex items-center gap-2 text-xs text-emerald-900">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{scanSuccessMsg}</span>
+              </div>
+            )}
+
+            {scanErrorMsg && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded flex items-center gap-2 text-xs text-rose-900">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{scanErrorMsg}</span>
+              </div>
+            )}
+          </div>
+
           {errorMsg && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded flex items-center gap-2 text-xs text-rose-900">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -639,17 +857,19 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
             </div>
           )}
 
-          <form onSubmit={handleSingleSubmit} className="space-y-5">
-            {/* Track Selector */}
-            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+          <form onSubmit={handleSingleSubmit} className="space-y-4">
+            {/* Core Compulsory Intake Card */}
+            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">1. Programme Track Selection</h2>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    1. Core Intake Details (Offer Letter, Aku Janji &amp; Akuan Berkanun)
+                  </h2>
                   <p className="text-xs text-slate-500">
-                    Shared identity and guardian details remain intact when switching between Diploma and SKM.
+                    Only the 7 starred (<span className="font-mono">*</span>) identity &amp; enrollment fields are compulsory. Missing phone, guardian, loan, or Section I docs can be added later.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   {canRegisterDiploma && (
                     <button
                       type="button"
@@ -679,7 +899,6 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                 </div>
               </div>
 
-              {/* Shared Identity & Contact Fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Student ID *</label>
@@ -710,7 +929,10 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
 
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">
-                    NRIC / Passport * {applicantAge > 0 && <span className="text-slate-500 font-normal">(Age: {applicantAge})</span>}
+                    NRIC / Passport *{' '}
+                    {applicantAge > 0 && (
+                      <span className="text-slate-500 font-normal">(Age: {applicantAge})</span>
+                    )}
                   </label>
                   <input
                     required
@@ -722,7 +944,9 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-700 mb-1">Full Name (As Per NRIC / Passport) *</label>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Full Name (As Per NRIC / Passport) *
+                  </label>
                   <input
                     required
                     value={fullName}
@@ -733,57 +957,9 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                 </div>
 
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Gender (Auto from IC)</label>
-                  <select
-                    value={gender}
-                    onChange={(e) => setGender(e.target.value as 'MALE' | 'FEMALE')}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
-                  >
-                    <option value="MALE">MALE</option>
-                    <option value="FEMALE">FEMALE</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Date of Birth (Auto from IC)</label>
-                  <input
-                    type="date"
-                    value={dob}
-                    onChange={(e) => setDob(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Nationality</label>
-                  <input
-                    value={nationality}
-                    onChange={(e) => setNationality(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">Race</label>
-                    <input
-                      value={race}
-                      onChange={(e) => setRace(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">Religion</label>
-                    <input
-                      value={religion}
-                      onChange={(e) => setReligion(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Mobile Phone</label>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Student Phone Number <span className="font-normal text-slate-400">(Optional)</span>
+                  </label>
                   <input
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
@@ -792,45 +968,12 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                   />
                 </div>
 
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Email</label>
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="student@mail.com"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                  />
-                </div>
-
-                <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-700 mb-1">Home Address</label>
-                  <input
-                    value={homeAddress}
-                    onChange={(e) => setHomeAddress(e.target.value)}
-                    placeholder="Full residential address"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Track-Specific Academic Section */}
-            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                <h2 className="text-sm font-semibold text-slate-900">
-                  2. {track === 'DIPLOMA' ? 'Diploma Programme & SPM Entry Rules' : 'SKM Programme, X+Y Timeline & Eligibility'}
-                </h2>
-                <span className="text-[11px] font-mono text-slate-500">
-                  Schedule: {track === 'DIPLOMA' ? dipScheduleVer : skmScheduleVer}
-                </span>
-              </div>
-
-              {track === 'DIPLOMA' ? (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                {track === 'DIPLOMA' ? (
+                  <>
                     <div className="sm:col-span-2">
-                      <label className="block font-medium text-slate-700 mb-1">Diploma Programme (D1–D7) *</label>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Diploma Programme (D1–D7) *
+                      </label>
                       <select
                         value={dipProgCode}
                         onChange={(e) => setDipProgCode(e.target.value)}
@@ -845,34 +988,9 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                     </div>
 
                     <div>
-                      <label className="block font-medium text-slate-700 mb-1">Batch Suffix</label>
+                      <label className="block font-medium text-slate-700 mb-1">Intake / Session *</label>
                       <input
-                        value={idSuffix}
-                        onChange={(e) => setIdSuffix(e.target.value)}
-                        placeholder="/31"
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">SPM Credits (&ge; 3) *</label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={15}
-                        value={spmCredits}
-                        onChange={(e) => setSpmCredits(Number(e.target.value))}
-                        className={`w-full px-2.5 py-1.5 border rounded font-mono ${
-                          spmCredits < (selectedDipProg.minSpmCredits ?? 3)
-                            ? 'border-rose-300 bg-rose-50 text-rose-800'
-                            : 'border-slate-300'
-                        }`}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">Intake Session *</label>
-                      <input
+                        required
                         list="gis-intake-sessions"
                         value={intakeSession}
                         onChange={(e) => setIntakeSession(e.target.value)}
@@ -889,8 +1007,9 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                     </div>
 
                     <div>
-                      <label className="block font-medium text-slate-700 mb-1">Date Start</label>
+                      <label className="block font-medium text-slate-700 mb-1">Registration Date *</label>
                       <input
+                        required
                         type="date"
                         value={dipDateStart}
                         onChange={(e) => setDipDateStart(e.target.value)}
@@ -899,49 +1018,25 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                     </div>
 
                     <div>
-                      <label className="block font-medium text-slate-700 mb-1">Expected End ({selectedDipProg.semesters} sems)</label>
-                      <input
-                        type="date"
-                        readOnly
-                        value={computedDipEnd}
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded font-mono bg-slate-50 text-slate-600"
-                      />
+                      <label className="block font-medium text-slate-700 mb-1">Funding Mode</label>
+                      <select
+                        value={dipFundingMode}
+                        onChange={(e) => setDipFundingMode(e.target.value as DiplomaStudent['fundingMode'])}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                      >
+                        <option value="PTPTN">PTPTN Loan</option>
+                        <option value="CASH_FULL">Cash (Full Payment)</option>
+                        <option value="CASH_INSTALLMENT">Cash (Installment)</option>
+                        <option value="SPONSORED">Sponsored</option>
+                      </select>
                     </div>
-
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">MQA Accreditation Code</label>
-                      <input
-                        readOnly
-                        value={selectedDipProg.mqaCode}
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded font-mono bg-slate-50 text-slate-600"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 border border-slate-200 rounded p-3">
-                    <div>
-                      <div className="text-slate-500">Registration Fee</div>
-                      <div className="font-mono font-semibold text-slate-900">{formatRM(dipRegFee)}</div>
-                    </div>
-                    <div>
-                      <div className="text-slate-500">Promo Tuition</div>
-                      <div className="font-mono font-semibold text-slate-900">{formatRM(selectedDipProg.promoTuition)}</div>
-                    </div>
-                    <div>
-                      <div className="text-slate-500">Uniform / Kit</div>
-                      <div className="font-mono font-semibold text-slate-900">{formatRM(selectedDipProg.uniformFee)}</div>
-                    </div>
-                    <div>
-                      <div className="text-slate-500">{dipIncentiveName}</div>
-                      <div className="font-mono font-semibold text-emerald-700">{formatRM(dipIncentiveAmt)}</div>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  </>
+                ) : (
+                  <>
                     <div className="sm:col-span-2">
-                      <label className="block font-medium text-slate-700 mb-1">SKM Programme (S1–S10) *</label>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        SKM Programme (S1–S10) *
+                      </label>
                       <select
                         value={skmProgCode}
                         onChange={(e) => setSkmProgCode(e.target.value)}
@@ -956,33 +1051,106 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                     </div>
 
                     <div>
-                      <label className="block font-medium text-slate-700 mb-1">Intake Year</label>
-                      <input
-                        type="number"
-                        min={2020}
-                        max={2040}
-                        value={skmIntakeYear}
-                        onChange={(e) => setSkmIntakeYear(Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
-                      />
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block font-medium text-slate-700">Intake / Cohort Batch *</label>
+                        {skmBatches.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setCustomSkmBatch((prev) => !prev)}
+                            className="text-[11px] text-blue-700 hover:underline cursor-pointer"
+                          >
+                            {customSkmBatch ? 'Use Cohort List' : 'Custom Label'}
+                          </button>
+                        )}
+                      </div>
+                      {!customSkmBatch && skmBatches.length > 0 ? (
+                        <select
+                          required
+                          value={batchNumber}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setBatchNumber(val);
+                            const chosen = skmBatches.find((b) => b.batchLabel === val);
+                            if (chosen) {
+                              setAssignedPpUid(chosen.leadPpUid || '');
+                              setAssignedPpName(chosen.leadPpName || '');
+                              if (skmProgrammes.some((p) => p.code === chosen.programmeCode)) {
+                                setSkmProgCode(chosen.programmeCode);
+                              }
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                        >
+                          <option value="">-- Select Batch --</option>
+                          {batchNumber &&
+                            !skmBatches.some(
+                              (b) => b.batchLabel.toLowerCase() === batchNumber.trim().toLowerCase()
+                            ) && (
+                              <option value={batchNumber}>{batchNumber} (Custom)</option>
+                            )}
+                          {skmBatches.map((b) => {
+                            const enrolled = countBatchEnrolled(skmTrainees, b.batchLabel);
+                            return (
+                              <option key={b.id} value={b.batchLabel}>
+                                {b.batchLabel} — {b.programmeCode} · {b.leadPpName || 'No PP'} ({enrolled}/{b.quota} seats)
+                              </option>
+                            );
+                          })}
+                        </select>
+                      ) : (
+                        <input
+                          required
+                          value={batchNumber}
+                          onChange={(e) => setBatchNumber(e.target.value)}
+                          placeholder="e.g. Batch 1"
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                        />
+                      )}
+                      {(() => {
+                        const chosen = skmBatches.find(
+                          (b) => b.batchLabel.trim().toLowerCase() === batchNumber.trim().toLowerCase()
+                        );
+                        if (!chosen) return null;
+                        const enrolled = countBatchEnrolled(skmTrainees, chosen.batchLabel);
+                        if (enrolled >= chosen.quota || chosen.status === 'FULL') {
+                          return (
+                            <p className="mt-1 text-[11px] font-medium text-rose-700">
+                              Quota Warning: {chosen.batchLabel} has reached capacity ({enrolled}/{chosen.quota} seats).
+                            </p>
+                          );
+                        }
+                        return null;
+                      })()}
                     </div>
 
                     <div>
-                      <label className="block font-medium text-slate-700 mb-1">Batch *</label>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Assigned PP (Pegawai Penilai)
+                      </label>
+                      <select
+                        value={assignedPpUid}
+                        onChange={(e) => {
+                          const uid = e.target.value;
+                          const found = ppCandidates.find((u) => u.uid === uid);
+                          setAssignedPpUid(uid);
+                          setAssignedPpName(found?.displayName || '');
+                        }}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                      >
+                        <option value="">-- Unassigned --</option>
+                        {ppCandidates.map((u) => (
+                          <option key={u.uid} value={u.uid}>
+                            {u.displayName} ({u.role === 'PP' ? 'PP' : 'SKM Coord'})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Registration Date *</label>
                       <input
                         required
-                        value={batchNumber}
-                        onChange={(e) => setBatchNumber(e.target.value)}
-                        placeholder="e.g. 7th Batch"
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">Date Start *</label>
-                      <input
                         type="date"
-                        required
                         value={skmDateStart}
                         onChange={(e) => setSkmDateStart(e.target.value)}
                         className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
@@ -990,222 +1158,356 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                     </div>
 
                     <div>
-                      <label className="block font-medium text-slate-700 mb-1">
-                        LI Start (+{selectedSkmProg.classroomMonths} mos)
-                      </label>
-                      <input
-                        type="date"
-                        readOnly
-                        value={computedLiStart}
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded font-mono bg-slate-50 text-slate-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">
-                        Projected End (+{selectedSkmProg.classroomMonths + selectedSkmProg.liMonths} mos)
-                      </label>
-                      <input
-                        type="date"
-                        readOnly
-                        value={computedSkmEnd}
-                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded font-mono bg-slate-50 text-slate-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">Academic Qualification</label>
+                      <label className="block font-medium text-slate-700 mb-1">Funding Mode</label>
                       <select
-                        value={academicQual}
-                        onChange={(e) => setAcademicQual(e.target.value)}
+                        value={ptpkStatus}
+                        onChange={(e) => setPtpkStatus(e.target.value as 'PTPK' | 'CASH')}
                         className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
                       >
-                        <option value="SPM">SPM</option>
-                        <option value="PT3 / SPMV">PT3 / SPMV</option>
-                        <option value="UPSR / PMR">UPSR / PMR</option>
-                        <option value="Other">Other</option>
+                        <option value="PTPK">PTPK Loan</option>
+                        <option value="CASH">Cash / Self-Finance</option>
                       </select>
                     </div>
+                  </>
+                )}
 
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">MySPIKE ID (Optional)</label>
-                      <input
-                        value={myspikeId}
-                        onChange={(e) => setMyspikeId(e.target.value)}
-                        placeholder="Leave blank if unregistered"
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
-                      />
-                    </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Guardian / Parent Name <span className="font-normal text-slate-400">(Optional)</span>
+                  </label>
+                  <input
+                    value={guardianName}
+                    onChange={(e) => setGuardianName(e.target.value.toUpperCase())}
+                    placeholder="Leave blank if pending"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                  />
+                </div>
 
-                    <div>
-                      <label className="block font-medium text-slate-700 mb-1">
-                        OKU Eligibility {selectedSkmProg.requireNonOku ? '(Non-OKU Only)' : ''}
-                      </label>
-                      <select
-                        value={okuStatus}
-                        onChange={(e) => setOkuStatus(e.target.value as 'NO' | 'YES')}
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
-                      >
-                        <option value="NO">NO (Non-OKU)</option>
-                        <option value="YES">YES (Disclose Condition)</option>
-                      </select>
-                    </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Guardian Phone Number <span className="font-normal text-slate-400">(Optional)</span>
+                  </label>
+                  <input
+                    value={guardianPhone}
+                    onChange={(e) => setGuardianPhone(e.target.value)}
+                    placeholder="01X-XXXXXXX"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
+                  />
+                </div>
+              </div>
 
-                    <div className="sm:col-span-2">
-                      <label className="block font-medium text-slate-700 mb-1">OKU Condition Details</label>
-                      <input
-                        value={okuDetails}
-                        onChange={(e) => setOkuDetails(e.target.value)}
-                        placeholder={okuStatus === 'YES' ? 'Required: specify OKU category/details' : 'Not applicable'}
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                      />
+              {/* Compact Fee & Timeline Preview */}
+              {track === 'DIPLOMA' ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 border border-slate-200 rounded p-3">
+                  <div>
+                    <div className="text-slate-500">Schedule ({dipScheduleVer})</div>
+                    <div className="font-mono font-semibold text-slate-900">
+                      Reg: {formatRM(dipRegFee)} · MQA: {selectedDipProg.mqaCode}
                     </div>
                   </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 border border-slate-200 rounded p-3">
-                    <div>
-                      <div className="text-slate-500">Registration Fee</div>
-                      <div className="font-mono font-semibold text-slate-900">{formatRM(skmRegFee)}</div>
+                  <div>
+                    <div className="text-slate-500">Promo Tuition</div>
+                    <div className="font-mono font-semibold text-slate-900">
+                      {formatRM(selectedDipProg.promoTuition)} ({selectedDipProg.semesters} sems)
                     </div>
-                    <div>
-                      <div className="text-slate-500">SKM Tuition Fee</div>
-                      <div className="font-mono font-semibold text-slate-900">{formatRM(selectedSkmProg.tuitionFee)}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Uniform / {dipIncentiveName}</div>
+                    <div className="font-mono font-semibold text-slate-900">
+                      {formatRM(selectedDipProg.uniformFee)} ·{' '}
+                      <span className="text-emerald-700">{formatRM(dipIncentiveAmt)}</span>
                     </div>
-                    <div>
-                      <div className="text-slate-500">Uniform / Kit</div>
-                      <div className="font-mono font-semibold text-slate-900">{formatRM(selectedSkmProg.uniformFee)}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Expected End</div>
+                    <div className="font-mono font-semibold text-slate-900">{computedDipEnd || '-'}</div>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 border border-slate-200 rounded p-3">
+                  <div>
+                    <div className="text-slate-500">Schedule ({skmScheduleVer})</div>
+                    <div className="font-mono font-semibold text-slate-900">
+                      Reg: {formatRM(skmRegFee)} · Tahap {selectedSkmProg.tahap}
                     </div>
-                    <div>
-                      <div className="text-slate-500">Entry Gate</div>
-                      <div className="font-medium text-slate-900">
-                        Min Age &ge; {selectedSkmProg.minAge} {selectedSkmProg.requireNonOku ? '· Non-OKU' : ''}
-                      </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">SKM Tuition &amp; Uniform</div>
+                    <div className="font-mono font-semibold text-slate-900">
+                      {formatRM(selectedSkmProg.tuitionFee)} · {formatRM(selectedSkmProg.uniformFee)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">LI Start (+{selectedSkmProg.classroomMonths}m)</div>
+                    <div className="font-mono font-semibold text-slate-900">{computedLiStart || '-'}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Projected End · Gate</div>
+                    <div className="font-mono font-semibold text-slate-900">
+                      {computedSkmEnd || '-'} · Age &ge; {selectedSkmProg.minAge}
+                      {selectedSkmProg.requireNonOku ? ' · Non-OKU' : ''}
                     </div>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Guardian, Hostel & Funding Section */}
-            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <h2 className="text-sm font-semibold text-slate-900 border-b border-slate-200 pb-2">
-                3. Guardian Details, Hostel &amp; Funding Mode
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-700 mb-1">Guardian / Parent Full Name *</label>
-                  <input
-                    required
-                    value={guardianName}
-                    onChange={(e) => setGuardianName(e.target.value.toUpperCase())}
-                    placeholder="PARENT / GUARDIAN NAME"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                  />
-                </div>
+            {/* Expandable Optional / AI-Extracted Profile Details */}
+            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowOptional((prev) => !prev)}
+                className="w-full px-5 py-3 flex items-center justify-between text-left bg-slate-50 hover:bg-slate-100 cursor-pointer"
+              >
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Guardian NRIC</label>
-                  <input
-                    value={guardianNric}
-                    onChange={(e) => setGuardianNric(e.target.value)}
-                    placeholder="XXXXXX-XX-XXXX"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Relationship</label>
-                  <input
-                    value={guardianRel}
-                    onChange={(e) => setGuardianRel(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Guardian Phone</label>
-                  <input
-                    value={guardianPhone}
-                    onChange={(e) => setGuardianPhone(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Guardian Email</label>
-                  <input
-                    type="email"
-                    value={guardianEmail}
-                    onChange={(e) => setGuardianEmail(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Hostel Status</label>
-                  <select
-                    value={hostelStatus}
-                    onChange={(e) => setHostelStatus(e.target.value as HostelInfo['status'])}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
-                  >
-                    <option value="OWN_ACCOMMODATION">Own Accommodation</option>
-                    <option value="IN_HOSTEL">GIS Hostel (RM 500 Deposit)</option>
-                  </select>
-                </div>
-
-                {track === 'DIPLOMA' ? (
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">Diploma Funding Mode</label>
-                    <select
-                      value={dipFundingMode}
-                      onChange={(e) => setDipFundingMode(e.target.value as DiplomaStudent['fundingMode'])}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
-                    >
-                      <option value="PTPTN">PTPTN Loan</option>
-                      <option value="CASH_FULL">Cash (Full Payment)</option>
-                      <option value="CASH_INSTALLMENT">Cash (Installment)</option>
-                      <option value="SPONSORED">Sponsored</option>
-                    </select>
+                  <div className="text-sm font-semibold text-slate-900">
+                    2. Optional / AI-Extracted Details (Defaults Applied Automatically)
                   </div>
+                  <div className="text-xs text-slate-500">
+                    Demographics, address, guardian NRIC, SPM credits (default 3), OKU status (default NO), hostel, and MySPIKE ID.
+                  </div>
+                </div>
+                {showOptional ? (
+                  <ChevronUp className="w-4 h-4 text-slate-600 shrink-0" />
                 ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-600 shrink-0" />
+                )}
+              </button>
+
+              {showOptional && (
+                <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs border-t border-slate-200">
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">SKM Funding Mode</label>
+                    <label className="block font-medium text-slate-700 mb-1">Gender (Auto from IC)</label>
                     <select
-                      value={ptpkStatus}
-                      onChange={(e) => setPtpkStatus(e.target.value as 'PTPK' | 'CASH')}
+                      value={gender}
+                      onChange={(e) => setGender(e.target.value as 'MALE' | 'FEMALE')}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
                     >
-                      <option value="PTPK">PTPK Loan</option>
-                      <option value="CASH">Cash / Self-Finance</option>
+                      <option value="MALE">MALE</option>
+                      <option value="FEMALE">FEMALE</option>
                     </select>
                   </div>
-                )}
 
-                {track === 'DIPLOMA' && dipFundingMode === 'PTPTN' && (
                   <div>
-                    <label className="block font-medium text-slate-700 mb-1">Approved PTPTN Loan (RM)</label>
+                    <label className="block font-medium text-slate-700 mb-1">Date of Birth (Auto from IC)</label>
                     <input
-                      type="number"
-                      min={0}
-                      value={approvedLoanAmount}
-                      onChange={(e) => setApprovedLoanAmount(Number(e.target.value))}
+                      type="date"
+                      value={dob}
+                      onChange={(e) => setDob(e.target.value)}
                       className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
                     />
                   </div>
-                )}
-              </div>
 
-              <div className="flex justify-end pt-3 border-t border-slate-200">
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>
-                    {submitting
-                      ? 'Saving Enrollment...'
-                      : track === 'DIPLOMA'
-                        ? 'Enroll Diploma Student'
-                        : 'Enroll SKM Trainee'}
-                  </span>
-                </button>
-              </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Nationality</label>
+                    <input
+                      value={nationality}
+                      onChange={(e) => setNationality(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Race</label>
+                      <input
+                        value={race}
+                        onChange={(e) => setRace(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Religion</label>
+                      <input
+                        value={religion}
+                        onChange={(e) => setReligion(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Email</label>
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="student@mail.com"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium text-slate-700 mb-1">Home Address</label>
+                    <input
+                      value={homeAddress}
+                      onChange={(e) => setHomeAddress(e.target.value)}
+                      placeholder="Full residential address"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Hostel Status</label>
+                    <select
+                      value={hostelStatus}
+                      onChange={(e) => setHostelStatus(e.target.value as HostelInfo['status'])}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                    >
+                      <option value="OWN_ACCOMMODATION">Own Accommodation</option>
+                      <option value="IN_HOSTEL">GIS Hostel (RM 500 Deposit)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Guardian NRIC</label>
+                    <input
+                      value={guardianNric}
+                      onChange={(e) => setGuardianNric(e.target.value)}
+                      placeholder="XXXXXX-XX-XXXX"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Guardian Relationship</label>
+                    <input
+                      value={guardianRel}
+                      onChange={(e) => setGuardianRel(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Guardian Email</label>
+                    <input
+                      type="email"
+                      value={guardianEmail}
+                      onChange={(e) => setGuardianEmail(e.target.value)}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Guardian Address</label>
+                    <input
+                      value={guardianAddress}
+                      onChange={(e) => setGuardianAddress(e.target.value)}
+                      placeholder="Defaults to home address"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                    />
+                  </div>
+
+                  {track === 'DIPLOMA' ? (
+                    <>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Batch Suffix</label>
+                        <input
+                          value={idSuffix}
+                          onChange={(e) => setIdSuffix(e.target.value)}
+                          placeholder="/31"
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          SPM Credits (&ge; {selectedDipProg.minSpmCredits ?? 3})
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={15}
+                          value={spmCredits}
+                          onChange={(e) => setSpmCredits(Number(e.target.value))}
+                          className={`w-full px-2.5 py-1.5 border rounded font-mono ${
+                            spmCredits < (selectedDipProg.minSpmCredits ?? 3)
+                              ? 'border-rose-300 bg-rose-50 text-rose-800'
+                              : 'border-slate-300'
+                          }`}
+                        />
+                      </div>
+                      {dipFundingMode === 'PTPTN' && canManageDipLoan && (
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">
+                            Approved PTPTN Loan (RM)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={approvedLoanAmount}
+                            onChange={(e) => setApprovedLoanAmount(Number(e.target.value))}
+                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
+                          />
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">Academic Qualification</label>
+                        <select
+                          value={academicQual}
+                          onChange={(e) => setAcademicQual(e.target.value)}
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                        >
+                          <option value="SPM">SPM</option>
+                          <option value="PT3 / SPMV">PT3 / SPMV</option>
+                          <option value="UPSR / PMR">UPSR / PMR</option>
+                          <option value="Other">Other</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">MySPIKE ID (Later by Coord)</label>
+                        <input
+                          value={myspikeId}
+                          onChange={(e) => setMyspikeId(e.target.value)}
+                          placeholder="Leave blank if unregistered"
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">
+                          OKU Status {selectedSkmProg.requireNonOku ? '(Non-OKU Only)' : ''}
+                        </label>
+                        <select
+                          value={okuStatus}
+                          onChange={(e) => setOkuStatus(e.target.value as 'NO' | 'YES')}
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                        >
+                          <option value="NO">NO (Non-OKU)</option>
+                          <option value="YES">YES (Disclose Condition)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 mb-1">OKU Condition Details</label>
+                        <input
+                          value={okuDetails}
+                          onChange={(e) => setOkuDetails(e.target.value)}
+                          placeholder={okuStatus === 'YES' ? 'Required if OKU = YES' : 'Not applicable'}
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>
+                  {submitting
+                    ? 'Saving Enrollment...'
+                    : track === 'DIPLOMA'
+                      ? 'Enroll Diploma Student'
+                      : 'Enroll SKM Trainee'}
+                </span>
+              </button>
             </div>
           </form>
         </div>
@@ -1220,20 +1522,21 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">Step 1: Download Combined Excel Template</h2>
                   <p className="text-xs text-slate-600 mt-1">
-                    Includes unified columns for both Diploma and SKM rows, 2 pre-filled examples, and a full Programme Codes &amp; Guide sheet.
+                    Highlights only the 6 foundational identity &amp; intake columns (<span className="font-mono">*</span>); Programme Code/Name support fuzzy matching and missing contact details import cleanly.
                   </p>
                 </div>
                 <FileSpreadsheet className="w-5 h-5 text-slate-700 shrink-0" />
               </div>
               <div className="text-xs text-slate-600 space-y-1.5">
                 <div>
-                  <strong className="text-slate-900">Sheet 1 — Combined Student Registration:</strong> Mix{' '}
-                  <span className="font-mono">DIPLOMA</span> and <span className="font-mono">SKM</span> rows in one file.
+                  <strong className="text-slate-900">6 Compulsory Columns (*):</strong>{' '}
+                  Track*, Student ID*, Full Name*, NRIC / Passport*, Intake / Session*, Registration Date* (YYYY-MM-DD).
                 </div>
                 <div>
-                  <strong className="text-slate-900">Sheet 2 — Programme Codes &amp; Guide:</strong> Valid{' '}
-                  <span className="font-mono">D1–D7</span> ({dipProgrammes.map((d) => d.shortCode).join(', ')}) and{' '}
-                  <span className="font-mono">S1–S10</span> codes with age, OKU, and SPM entry rules.
+                  <strong className="text-slate-900">Optional &amp; Fuzzy Programme Matching:</strong> Provide Programme Code and/or Programme Name. Exact codes/names assign directly; approximate names (e.g. Automotif, Culinary, Business, Electrical, Welding) auto-assign with a <span className="font-mono">Verify Programme</span> flag; blank/unknown entries default to <span className="font-mono">UNASSIGNED</span> (RM 0 fees).
+                </div>
+                <div>
+                  <strong className="text-slate-900">Migration-Friendly Contacts:</strong> Empty Phone, Guardian Name/Phone/NRIC, Home Address, or MySPIKE ID import cleanly without skipping and appear in the follow-up table below.
                 </div>
               </div>
               <button
@@ -1251,7 +1554,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">Step 2: Upload &amp; Auto-Route Mixed Spreadsheet</h2>
                   <p className="text-xs text-slate-600 mt-1">
-                    Rows are validated against SPM credits, SKM minimum age/Non-OKU rules, and duplicate IDs before routing into{' '}
+                    Rows are rejected only if any of the 6 compulsory fields is blank or eligibility/duplicate checks fail, then routed cleanly into{' '}
                     <span className="font-mono">students_diploma</span> and <span className="font-mono">students_skm</span>.
                   </p>
                 </div>
@@ -1289,54 +1592,138 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
           )}
 
           {bulkResult && (
-            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>Combined Import Summary — {bulkFileName}</span>
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>Combined Import Summary — {bulkFileName}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 text-xs font-mono">
+                    <span className="text-emerald-700 font-semibold">
+                      Diploma Imported: {bulkResult.diplomaImported}
+                    </span>
+                    <span className="text-blue-700 font-semibold">
+                      SKM Imported: {bulkResult.skmImported}
+                    </span>
+                    <span className={bulkResult.flaggedProfiles.length > 0 ? 'text-amber-700 font-semibold' : 'text-slate-500'}>
+                      Flagged for Review / Follow-Up: {bulkResult.flaggedProfiles.length}
+                    </span>
+                    <span className={bulkResult.skippedRows.length > 0 ? 'text-rose-700 font-semibold' : 'text-slate-500'}>
+                      Skipped: {bulkResult.skippedRows.length}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-4 text-xs font-mono">
-                  <span className="text-emerald-700 font-semibold">
-                    Diploma Imported: {bulkResult.diplomaImported}
-                  </span>
-                  <span className="text-blue-700 font-semibold">
-                    SKM Imported: {bulkResult.skmImported}
-                  </span>
-                  <span className={bulkResult.skippedRows.length > 0 ? 'text-amber-700 font-semibold' : 'text-slate-500'}>
-                    Skipped: {bulkResult.skippedRows.length}
-                  </span>
-                </div>
+
+                {bulkResult.skippedRows.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-y border-slate-200 text-left text-slate-600">
+                          <th className="py-2 px-3 w-24">Excel Row</th>
+                          <th className="py-2 px-3 w-40">Student ID</th>
+                          <th className="py-2 px-3">Skip Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {bulkResult.skippedRows.map((skip, i) => (
+                          <tr key={i} className="border-b border-slate-100">
+                            <td className="py-2 px-3 font-mono text-slate-700">Row {skip.rowNumber}</td>
+                            <td className="py-2 px-3 font-mono font-medium text-slate-900">{skip.studentId}</td>
+                            <td className="py-2 px-3 text-rose-700">{skip.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-emerald-800">
+                    All rows passed validation and were routed cleanly to Firestore.
+                  </p>
+                )}
               </div>
 
-              {bulkResult.skippedRows.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 border-y border-slate-200 text-left text-slate-600">
-                        <th className="py-2 px-3 w-24">Excel Row</th>
-                        <th className="py-2 px-3 w-40">Student ID</th>
-                        <th className="py-2 px-3">Skip Reason</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {bulkResult.skippedRows.map((skip, i) => (
-                        <tr key={i} className="border-b border-slate-100">
-                          <td className="py-2 px-3 font-mono text-slate-700">Row {skip.rowNumber}</td>
-                          <td className="py-2 px-3 font-mono font-medium text-slate-900">{skip.studentId}</td>
-                          <td className="py-2 px-3 text-rose-700">{skip.reason}</td>
+              {bulkResult.flaggedProfiles.length > 0 && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-200 pb-2.5">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-amber-950">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>Profiles Flagged for Review / Follow-Up ({bulkResult.flaggedProfiles.length})</span>
+                    </div>
+                    <span className="text-[11px] text-amber-900">
+                      Filter &ldquo;Action Needed / Incomplete&rdquo; in Diploma or SKM Registry to verify programmes or complete missing contacts.
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto bg-white border border-amber-200 rounded">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-amber-50 border-b border-amber-200 text-left text-amber-950">
+                          <th className="py-2 px-3 w-20">Row</th>
+                          <th className="py-2 px-3 w-24">Track</th>
+                          <th className="py-2 px-3 w-36">Student ID</th>
+                          <th className="py-2 px-3">Full Name</th>
+                          <th className="py-2 px-3">Programme Review</th>
+                          <th className="py-2 px-3">Missing Contact / Details</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {bulkResult.flaggedProfiles.map((fp, i) => (
+                          <tr key={i} className="border-b border-amber-100 last:border-b-0">
+                            <td className="py-2 px-3 font-mono text-slate-600">Row {fp.rowNumber}</td>
+                            <td className="py-2 px-3 font-mono font-semibold text-slate-800">{fp.track}</td>
+                            <td className="py-2 px-3 font-mono text-slate-900">{fp.studentId}</td>
+                            <td className="py-2 px-3 font-medium text-slate-900">{fp.fullName}</td>
+                            <td className="py-2 px-3">
+                              {fp.programmeNeedsReview ? (
+                                <div>
+                                  <span className="font-mono font-semibold text-amber-900">
+                                    {fp.programmeCode}
+                                  </span>
+                                  <div className="text-[11px] text-amber-800">
+                                    {fp.programmeReviewNote || 'Verify Programme'}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="font-mono text-slate-600">{fp.programmeCode} (OK)</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-amber-900 font-medium">
+                              {fp.missingFields.length > 0 ? fp.missingFields.join(', ') : '-'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              ) : (
-                <p className="text-xs text-emerald-800">
-                  All rows passed validation and were routed cleanly to Firestore.
-                </p>
               )}
             </div>
           )}
         </div>
+      )}
+
+      {tab === 'FOLDER' && (
+        <StudentFolderImportTab
+          currentUser={currentUser}
+          diplomaStudents={diplomaStudents}
+          skmTrainees={skmTrainees}
+          skmBatches={skmBatches}
+          staffUsers={staffUsers}
+          dipProgrammes={dipProgrammes}
+          skmProgrammes={skmProgrammes}
+          dipRegFee={dipRegFee}
+          dipIncentiveName={dipIncentiveName}
+          dipIncentiveAmt={dipIncentiveAmt}
+          dipScheduleVer={dipScheduleVer}
+          skmRegFee={skmRegFee}
+          skmScheduleVer={skmScheduleVer}
+          intakeSuggestions={intakeSuggestions}
+          canRegisterDiploma={canRegisterDiploma}
+          canRegisterSkm={canRegisterSkm}
+          canManageDipLoan={canManageDipLoan}
+          onRefresh={onRefresh}
+          onOpenDocument={onOpenDocument}
+        />
       )}
     </div>
   );

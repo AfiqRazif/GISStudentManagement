@@ -96,3 +96,21 @@ export function canApproveAppealsOrQuit(role: UserRole, track: 'DIPLOMA' | 'SKM'
   if (track === 'DIPLOMA') return role === 'DIPLOMA_ADMIN';
   return role === 'SKM_ADMIN';
 }
+
+export function canUploadSectionOneDocs(role: UserRole): boolean {
+  return ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE'].includes(role);
+}
+
+export function canManageLoanDetails(role: UserRole, track: 'DIPLOMA' | 'SKM'): boolean {
+  if (role === 'MASTER_ADMIN') return true;
+  if (track === 'DIPLOMA') return role === 'DIPLOMA_ADMIN';
+  return role === 'SKM_ADMIN';
+}
+
+export function canManageDiplomaAcademicProgression(role: UserRole): boolean {
+  return ['MASTER_ADMIN', 'DIPLOMA_ADMIN'].includes(role);
+}
+
+export function canManageSkmPlacementAndNoss(role: UserRole): boolean {
+  return ['MASTER_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR'].includes(role);
+}

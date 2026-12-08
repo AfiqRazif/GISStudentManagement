@@ -31,13 +31,26 @@ export const AssessmentConsoleModule: React.FC<AssessmentConsoleModuleProps> = (
 }) => {
   const defaultTrack = currentUser.role === 'PP' ? 'SKM' : 'DIPLOMA';
   const [track, setTrack] = useState<'DIPLOMA' | 'SKM'>(defaultTrack);
+  const [myAssignedOnly, setMyAssignedOnly] = useState<boolean>(currentUser.role === 'PP');
   const [selectedId, setSelectedId] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
+  useEffect(() => {
+    setMyAssignedOnly(currentUser.role === 'PP');
+    if (currentUser.role === 'PP') {
+      setTrack('SKM');
+    }
+  }, [currentUser.role]);
+
+  const myAssignedSkmCount = skmTrainees.filter((t) => t.assignedPpUid === currentUser.uid).length;
+  const visibleSkmTrainees = myAssignedOnly
+    ? skmTrainees.filter((t) => t.assignedPpUid === currentUser.uid)
+    : skmTrainees;
+
   const selectedDip = diplomaStudents.find((s) => s.id === selectedId) || diplomaStudents[0] || null;
-  const selectedSkm = skmTrainees.find((t) => t.id === selectedId) || skmTrainees[0] || null;
+  const selectedSkm = visibleSkmTrainees.find((t) => t.id === selectedId) || visibleSkmTrainees[0] || null;
 
   const [dipSubjects, setDipSubjects] = useState<DiplomaSubjectEnrollment[]>(selectedDip?.subjects || []);
   const [skmModules, setSkmModules] = useState<SkmCompetencyModule[]>(selectedSkm?.competencies || []);
@@ -297,22 +310,71 @@ export const AssessmentConsoleModule: React.FC<AssessmentConsoleModuleProps> = (
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-4 bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-[600px] overflow-y-auto">
-            {skmTrainees.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => selectSkm(t)}
-                className={`w-full text-left px-4 py-3 hover:bg-slate-50 cursor-pointer ${
-                  selectedSkm?.id === t.id ? 'bg-blue-50/70' : ''
-                }`}
-              >
-                <div className="text-xs font-semibold text-slate-900">{t.fullName}</div>
-                <div className="text-[11px] font-mono text-slate-500 mt-0.5">
-                  {t.studentId} · {t.programmeCode} · {t.batchNumber}
+          <div className="lg:col-span-4 bg-white border border-slate-200 rounded-lg overflow-hidden">
+            {(currentUser.role === 'PP' || myAssignedSkmCount > 0) && (
+              <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => { setMyAssignedOnly(true); setSelectedId(''); }}
+                  className={`flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded border cursor-pointer ${
+                    myAssignedOnly
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  My Trainees ({myAssignedSkmCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setMyAssignedOnly(false); setSelectedId(''); }}
+                  className={`flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded border cursor-pointer ${
+                    !myAssignedOnly
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  All Trainees ({skmTrainees.length})
+                </button>
+              </div>
+            )}
+            <div className="divide-y divide-slate-100 max-h-[600px] overflow-y-auto">
+              {visibleSkmTrainees.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => selectSkm(t)}
+                  className={`w-full text-left px-4 py-3 hover:bg-slate-50 cursor-pointer ${
+                    selectedSkm?.id === t.id ? 'bg-blue-50/70' : ''
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-900">{t.fullName}</div>
+                  <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    {t.studentId} · {t.programmeCode} · {t.batchNumber || 'No Batch'}
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    PP: {t.assignedPpName || 'Unassigned'}
+                  </div>
+                </button>
+              ))}
+              {visibleSkmTrainees.length === 0 && (
+                <div className="p-6 text-center space-y-2 text-xs text-slate-500">
+                  <div>
+                    {myAssignedOnly
+                      ? 'No SKM trainees are currently assigned to you.'
+                      : 'No SKM trainees available.'}
+                  </div>
+                  {myAssignedOnly && skmTrainees.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMyAssignedOnly(false)}
+                      className="px-3 py-1.5 text-[11px] font-medium text-blue-700 border border-blue-200 rounded hover:bg-blue-50 cursor-pointer"
+                    >
+                      View All Trainees ({skmTrainees.length})
+                    </button>
+                  )}
                 </div>
-              </button>
-            ))}
+              )}
+            </div>
           </div>
 
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
@@ -321,7 +383,9 @@ export const AssessmentConsoleModule: React.FC<AssessmentConsoleModuleProps> = (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900">{selectedSkm.fullName}</h2>
-                    <p className="text-xs font-mono text-slate-500">{selectedSkm.studentId} · {selectedSkm.batchNumber} · Status: {selectedSkm.trainingStatus}</p>
+                    <p className="text-xs font-mono text-slate-500">
+                      {selectedSkm.studentId} · Batch: {selectedSkm.batchNumber || '-'} · PP: {selectedSkm.assignedPpName || 'Unassigned'} · Status: {selectedSkm.trainingStatus}
+                    </p>
                   </div>
                   <button
                     type="button"

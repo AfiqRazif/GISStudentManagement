@@ -237,7 +237,8 @@ service cloud.firestore {
         'eiptsSyncStatus', 'feeScheduleVersion', 'guardian', 'fundingMode',
         'ptptnStatus', 'approvedLoanAmount', 'scholarshipName', 'scholarshipAmount',
         'balances', 'appeals', 'hostel', 'subjects',
-        'priorCumulativeCredits', 'priorCumulativeQualityPoints', 'quitInfo',
+        'priorCumulativeCredits', 'priorCumulativeQualityPoints', 'documentChecklist', 'quitInfo',
+        'programmeNeedsReview', 'programmeReviewNote',
         'createdBy', 'createdAt', 'updatedAt'
       ])
       && isNonEmptyString(data.studentId, 40)
@@ -276,9 +277,42 @@ service cloud.firestore {
       && isOptionalMapArray(data.subjects, 40)
       && (!('priorCumulativeCredits' in data) || (data.priorCumulativeCredits is number && data.priorCumulativeCredits >= 0 && data.priorCumulativeCredits <= 300))
       && (!('priorCumulativeQualityPoints' in data) || (data.priorCumulativeQualityPoints is number && data.priorCumulativeQualityPoints >= 0 && data.priorCumulativeQualityPoints <= 1200))
+      && (!('documentChecklist' in data) || isValidDocumentChecklist(data.documentChecklist))
+      && (!('programmeNeedsReview' in data) || data.programmeNeedsReview is bool)
+      && (!('programmeReviewNote' in data) || isBoundedString(data.programmeReviewNote, 300))
       && isNonEmptyString(data.createdBy, 128)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentChecklist(dc) {
+      return dc is map
+        && dc.keys().hasAll([
+          'passportPhotos3', 'studentIc3', 'parentIc2', 'guarantorIc2',
+          'birthCert2', 'academicCert2', 'schoolLeavingCert2', 'kokurikulumCert1',
+          'parentGuarantorPayslip1', 'utilityBillSkm1', 'sspnStatementDip1',
+          'cimbStatementPtpk1', 'cimbStatementPtptn1', 'attachments'
+        ])
+        && dc.keys().hasOnly([
+          'passportPhotos3', 'studentIc3', 'parentIc2', 'guarantorIc2',
+          'birthCert2', 'academicCert2', 'schoolLeavingCert2', 'kokurikulumCert1',
+          'parentGuarantorPayslip1', 'utilityBillSkm1', 'sspnStatementDip1',
+          'cimbStatementPtpk1', 'cimbStatementPtptn1', 'attachments'
+        ])
+        && dc.passportPhotos3 is bool
+        && dc.studentIc3 is bool
+        && dc.parentIc2 is bool
+        && dc.guarantorIc2 is bool
+        && dc.birthCert2 is bool
+        && dc.academicCert2 is bool
+        && dc.schoolLeavingCert2 is bool
+        && dc.kokurikulumCert1 is bool
+        && dc.parentGuarantorPayslip1 is bool
+        && dc.utilityBillSkm1 is bool
+        && dc.sspnStatementDip1 is bool
+        && dc.cimbStatementPtpk1 is bool
+        && dc.cimbStatementPtptn1 is bool
+        && isOptionalMapArray(dc.attachments, 30);
     }
 
     function isValidSkmTrainee(data) {
@@ -301,7 +335,8 @@ service cloud.firestore {
         'classroomMonths', 'liMonths', 'dateStart', 'industrialTrainingStart',
         'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany',
         'ptpkStatus', 'approvedPtpkAmount', 'trainingStatus', 'feeScheduleVersion',
-        'guardian', 'balances', 'appeals', 'hostel', 'competencies', 'quitInfo',
+        'guardian', 'balances', 'appeals', 'hostel', 'competencies', 'documentChecklist', 'quitInfo',
+        'programmeNeedsReview', 'programmeReviewNote', 'assignedPpUid', 'assignedPpName',
         'createdBy', 'createdAt', 'updatedAt'
       ])
       && isNonEmptyString(data.studentId, 40)
@@ -340,6 +375,37 @@ service cloud.firestore {
       && data.appeals is map
       && data.hostel is map
       && isOptionalMapArray(data.competencies, 40)
+      && (!('documentChecklist' in data) || isValidDocumentChecklist(data.documentChecklist))
+      && (!('programmeNeedsReview' in data) || data.programmeNeedsReview is bool)
+      && (!('programmeReviewNote' in data) || isBoundedString(data.programmeReviewNote, 300))
+      && (!('assignedPpUid' in data) || isBoundedString(data.assignedPpUid, 128))
+      && (!('assignedPpName' in data) || isBoundedString(data.assignedPpName, 120))
+      && isNonEmptyString(data.createdBy, 128)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSkmCohortBatch(data) {
+      return data.keys().hasAll([
+        'batchNumber', 'batchLabel', 'programmeCode', 'programmeName',
+        'intakeYear', 'quota', 'leadPpUid', 'leadPpName', 'coInstructors',
+        'status', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'batchNumber', 'batchLabel', 'programmeCode', 'programmeName',
+        'intakeYear', 'quota', 'leadPpUid', 'leadPpName', 'coInstructors',
+        'status', 'createdBy', 'createdAt', 'updatedAt'
+      ])
+      && data.batchNumber is int && data.batchNumber >= 1 && data.batchNumber <= 999
+      && isNonEmptyString(data.batchLabel, 40)
+      && isNonEmptyString(data.programmeCode, 16)
+      && isNonEmptyString(data.programmeName, 160)
+      && data.intakeYear is int && data.intakeYear >= 2020 && data.intakeYear <= 2040
+      && data.quota is int && data.quota >= 1 && data.quota <= 500
+      && isBoundedString(data.leadPpUid, 128)
+      && isBoundedString(data.leadPpName, 120)
+      && isOptionalMapArray(data.coInstructors, 10)
+      && data.status in ['OPEN', 'FULL', 'IN_PROGRESS', 'COMPLETED']
       && isNonEmptyString(data.createdBy, 128)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -412,8 +478,8 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isMasterAdmin());
-      allow list: if isMasterAdmin();
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isActiveStaff());
+      allow list: if isActiveStaff();
 
       allow create: if isSignedIn()
         && isValidId(userId)
@@ -495,7 +561,8 @@ service cloud.firestore {
         && (
           isDiplomaAdmin() ||
           (isFrontOfficeDiploma() && existing().academicStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'phone', 'email', 'homeAddress', 'guardian', 'balances', 'hostel', 'quitInfo', 'updatedAt'
+            'fullName', 'dob', 'gender', 'nationality', 'race', 'religion', 'phone', 'email', 'homeAddress',
+            'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo', 'updatedAt'
           ])) ||
           (isLecturer() && existing().academicStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
             'subjects', 'updatedAt'
@@ -539,15 +606,16 @@ service cloud.firestore {
         && (
           isSkmAdmin() ||
           (isSkmCoordinator() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'myspikeId', 'myspikeStatus', 'batchNumber', 'industrialTrainingStart',
-            'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany', 'trainingStatus',
-            'competencies', 'appeals', 'updatedAt'
+            'myspikeId', 'myspikeStatus', 'batchNumber', 'assignedPpUid', 'assignedPpName',
+            'industrialTrainingStart', 'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany',
+            'trainingStatus', 'competencies', 'appeals', 'documentChecklist', 'updatedAt'
           ])) ||
           (isPP() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
             'competencies', 'trainingStatus', 'updatedAt'
           ])) ||
           (isFrontOfficeSkm() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'phone', 'email', 'homeAddress', 'guardian', 'balances', 'hostel', 'quitInfo', 'updatedAt'
+            'fullName', 'dob', 'gender', 'race', 'phone', 'email', 'homeAddress',
+            'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo', 'updatedAt'
           ]))
         );
 
@@ -566,6 +634,27 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isMasterAdmin() && isValidId(studentDocId) && isValidId(txId);
       }
+    }
+
+    match /skm_batches/{batchId} {
+      allow get: if isActiveStaff() && isValidId(batchId);
+      allow list: if isActiveStaff();
+
+      allow create: if isSkmCoordinator()
+        && isValidId(batchId)
+        && isValidSkmCohortBatch(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSkmCoordinator()
+        && isValidId(batchId)
+        && isValidSkmCohortBatch(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isSkmCoordinator() && isValidId(batchId);
     }
 
     match /audit_logs/{logId} {

@@ -88,6 +88,8 @@
         "gender": { "type": "string", "enum": ["MALE", "FEMALE"] },
         "programmeCode": { "type": "string", "maxLength": 16 },
         "mqaCode": { "type": "string", "maxLength": 40 },
+        "programmeNeedsReview": { "type": "boolean" },
+        "programmeReviewNote": { "type": "string", "maxLength": 300 },
         "intakeSession": { "type": "string", "maxLength": 40 },
         "currentPart": { "type": "integer" },
         "academicStatus": {
@@ -98,6 +100,7 @@
         "fundingMode": { "type": "string", "enum": ["PTPTN", "CASH_FULL", "CASH_INSTALLMENT", "SPONSORED"] },
         "priorCumulativeCredits": { "type": "number" },
         "priorCumulativeQualityPoints": { "type": "number" },
+        "documentChecklist": { "type": "object", "description": "Section I (GIS/SR08/APP24) document checklist and scanned attachments." },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -122,13 +125,18 @@
         "programmeCode": { "type": "string", "maxLength": 16 },
         "nossCode": { "type": "string", "maxLength": 40 },
         "tahap": { "type": "string", "maxLength": 32 },
+        "programmeNeedsReview": { "type": "boolean" },
+        "programmeReviewNote": { "type": "string", "maxLength": 300 },
         "intakeYear": { "type": "integer" },
         "batchNumber": { "type": "string", "maxLength": 40 },
+        "assignedPpUid": { "type": "string", "maxLength": 128 },
+        "assignedPpName": { "type": "string", "maxLength": 120 },
         "ptpkStatus": { "type": "string", "enum": ["PTPK", "CASH"] },
         "trainingStatus": {
           "type": "string",
           "enum": ["ACTIVE_GIS", "ACTIVE_LI", "TRAINING_ENDED", "MIA", "MC", "ITQ", "QUIT", "COMPLETE", "FAILED_REPEAT"]
         },
+        "documentChecklist": { "type": "object", "description": "Section I (GIS/SR08/APP24) document checklist and scanned attachments." },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -155,6 +163,31 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["receiptNo", "date", "amount", "category", "mode", "recordedBy", "createdAt"]
+    },
+    "SkmCohortBatch": {
+      "title": "SkmCohortBatch",
+      "description": "SKM cohort batch with quota governance and Pegawai Penilai (PP) assignments.",
+      "type": "object",
+      "properties": {
+        "batchNumber": { "type": "integer" },
+        "batchLabel": { "type": "string", "maxLength": 40 },
+        "programmeCode": { "type": "string", "maxLength": 16 },
+        "programmeName": { "type": "string", "maxLength": 160 },
+        "intakeYear": { "type": "integer" },
+        "quota": { "type": "integer" },
+        "leadPpUid": { "type": "string", "maxLength": 128 },
+        "leadPpName": { "type": "string", "maxLength": 120 },
+        "coInstructors": { "type": "array", "description": "Optional co-instructor PP list <= 10." },
+        "status": { "type": "string", "enum": ["OPEN", "FULL", "IN_PROGRESS", "COMPLETED"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "batchNumber", "batchLabel", "programmeCode", "programmeName",
+        "intakeYear", "quota", "leadPpUid", "leadPpName", "coInstructors",
+        "status", "createdBy", "createdAt", "updatedAt"
+      ]
     },
     "AuditLog": {
       "title": "AuditLog",
@@ -205,6 +238,10 @@
     "/students_skm/{studentDocId}/paymentTransactions/{txId}": {
       "schema": { "$ref": "#/entities/PaymentTransaction" },
       "description": "Audit-safe payment transactions for SKM trainees."
+    },
+    "/skm_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/SkmCohortBatch" },
+      "description": "SKM cohort batches, quota governance, and PP assignments."
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

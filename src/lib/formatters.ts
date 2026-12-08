@@ -302,3 +302,26 @@ export function computeDiplomaGpaSummary(
     averageCgpa: totalCgpa,
   };
 }
+
+export function getMissingProfileFields(record: {
+  phone?: string;
+  homeAddress?: string;
+  guardian?: { name?: string; phone?: string };
+}): string[] {
+  const missing: string[] = [];
+  if (!record.phone?.trim()) missing.push('Student Phone');
+  if (!record.guardian?.phone?.trim()) missing.push('Guardian Phone');
+  const gName = (record.guardian?.name || '').trim().toUpperCase();
+  if (!gName || gName === 'PARENT / GUARDIAN') missing.push('Guardian Name');
+  if (!record.homeAddress?.trim()) missing.push('Home Address');
+  return missing;
+}
+
+export function isProfileActionNeeded(record: {
+  phone?: string;
+  homeAddress?: string;
+  guardian?: { name?: string; phone?: string };
+  programmeNeedsReview?: boolean;
+}): boolean {
+  return Boolean(record.programmeNeedsReview) || getMissingProfileFields(record).length > 0;
+}

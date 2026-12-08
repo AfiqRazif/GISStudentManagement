@@ -20,6 +20,14 @@ interface CommonDocProps {
   printMode: PrintSignatureMode;
 }
 
+function formatGuardianNameBlank(name?: string): string {
+  const trimmed = (name || '').trim();
+  if (!trimmed || trimmed.toUpperCase() === 'PARENT / GUARDIAN') {
+    return '________________________';
+  }
+  return trimmed;
+}
+
 export const OfferLetterDiplomaDoc: React.FC<
   CommonDocProps & { student: DiplomaStudent; durationYears?: string; totalSems?: number; foundationWindow?: string }
 > = ({ settings, refNo, issueDate, printMode, student, durationYears = '3 Years', totalSems = 9, foundationWindow }) => (
@@ -243,7 +251,7 @@ export const AkuanBerkanunCashDoc: React.FC<
       </div>
 
       <p className="mb-3 text-justify">
-        Saya, <strong className="uppercase">{guardian.name || '________________________'}</strong>, No. Kad Pengenalan <strong className="font-mono">{guardian.nric || '________________'}</strong>, beralamat di <strong>{guardian.address || '________________________________________'}</strong> selaku <strong>Penjamin ({guardian.relationship})</strong> kepada pelajar berikut:
+        Saya, <strong className="uppercase">{formatGuardianNameBlank(guardian.name)}</strong>, No. Kad Pengenalan <strong className="font-mono">{guardian.nric || '________________'}</strong>, beralamat di <strong>{guardian.address || '________________________________________'}</strong> selaku <strong>Penjamin ({guardian.relationship})</strong> kepada pelajar berikut:
       </p>
 
       <div className="border border-slate-400 p-3 mb-3 bg-slate-50/50 text-[11px] grid grid-cols-2 gap-1.5">
@@ -294,7 +302,7 @@ export const AkuanBerkanunCashDoc: React.FC<
       <div className="grid grid-cols-3 gap-4 pt-4 text-[10.5px]">
         <div className="border-t border-slate-700 pt-1.5">
           <div className="h-10" />
-          <div className="font-bold uppercase">{guardian.name || 'PENJAMIN'}</div>
+          <div className="font-bold uppercase">{formatGuardianNameBlank(guardian.name)}</div>
           <div>No. KP: {guardian.nric || '-'}</div>
           <div>Tandatangan Penjamin</div>
         </div>
@@ -344,7 +352,7 @@ export const AkuJanjiDoc: React.FC<
       </div>
 
       <p className="mb-3 text-justify">
-        Bahawasanya kami, <strong>{studentName}</strong> (No. KP: <span className="font-mono">{studentNric}</span>, ID: <span className="font-mono">{studentId}</span>) sebagai <strong>Pelajar</strong> dan <strong>{guardian.name || '________________'}</strong> (No. KP: <span className="font-mono">{guardian.nric || '________________'}</span>) sebagai <strong>Penjamin</strong> bagi program <strong>{programmeName}</strong>, dengan penuh kerelaan berikrar di bawah peruntukan <strong>Akta Surat Akuan, 1960</strong> seperti berikut:
+        Bahawasanya kami, <strong>{studentName}</strong> (No. KP: <span className="font-mono">{studentNric}</span>, ID: <span className="font-mono">{studentId}</span>) sebagai <strong>Pelajar</strong> dan <strong>{formatGuardianNameBlank(guardian.name)}</strong> (No. KP: <span className="font-mono">{guardian.nric || '________________'}</span>) sebagai <strong>Penjamin</strong> bagi program <strong>{programmeName}</strong>, dengan penuh kerelaan berikrar di bawah peruntukan <strong>Akta Surat Akuan, 1960</strong> seperti berikut:
       </p>
 
       <ol className="list-decimal ml-5 space-y-2 mb-5 text-justify">
@@ -377,7 +385,7 @@ export const AkuJanjiDoc: React.FC<
         </div>
         <div className="border-t border-slate-700 pt-2">
           <div className="h-12" />
-          <div className="font-bold uppercase">{guardian.name || 'PENJAMIN'}</div>
+          <div className="font-bold uppercase">{formatGuardianNameBlank(guardian.name)}</div>
           <div>Penjamin ({guardian.relationship}) · No. KP: {guardian.nric || '-'}</div>
           <div>Tarikh: ____________________</div>
         </div>

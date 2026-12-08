@@ -206,6 +206,48 @@ export interface QuitInfo {
   approvedAt?: string;
 }
 
+export type DocumentChecklistKey =
+  | 'passportPhotos3'
+  | 'studentIc3'
+  | 'parentIc2'
+  | 'guarantorIc2'
+  | 'birthCert2'
+  | 'academicCert2'
+  | 'schoolLeavingCert2'
+  | 'kokurikulumCert1'
+  | 'parentGuarantorPayslip1'
+  | 'utilityBillSkm1'
+  | 'sspnStatementDip1'
+  | 'cimbStatementPtpk1'
+  | 'cimbStatementPtptn1';
+
+export interface StudentDocumentAttachment {
+  key: DocumentChecklistKey | 'OTHER';
+  label: string;
+  fileName: string;
+  url: string;
+  mimeType?: string;
+  uploadedAt: string;
+  uploadedBy: string;
+}
+
+export interface DocumentChecklist {
+  passportPhotos3: boolean;
+  studentIc3: boolean;
+  parentIc2: boolean;
+  guarantorIc2: boolean;
+  birthCert2: boolean;
+  academicCert2: boolean;
+  schoolLeavingCert2: boolean;
+  kokurikulumCert1: boolean;
+  parentGuarantorPayslip1: boolean;
+  utilityBillSkm1: boolean;
+  sspnStatementDip1: boolean;
+  cimbStatementPtpk1: boolean;
+  cimbStatementPtptn1: boolean;
+  attachments: StudentDocumentAttachment[];
+}
+
 export interface DiplomaSubjectEnrollment {
   code: string;
   name: string;
@@ -251,6 +293,8 @@ export interface DiplomaStudent {
   programmeCode: string;
   programmeName: string;
   mqaCode: string;
+  programmeNeedsReview?: boolean;
+  programmeReviewNote?: string;
   intakeSession: string;
   dateStart: string;
   expectedEndDate: string;
@@ -270,6 +314,7 @@ export interface DiplomaStudent {
   subjects: DiplomaSubjectEnrollment[];
   priorCumulativeCredits?: number;
   priorCumulativeQualityPoints?: number;
+  documentChecklist?: DocumentChecklist;
   quitInfo?: QuitInfo;
   createdBy: string;
   createdAt?: unknown;
@@ -317,8 +362,12 @@ export interface SkmTrainee {
   programmeName: string;
   nossCode: string;
   tahap: string;
+  programmeNeedsReview?: boolean;
+  programmeReviewNote?: string;
   intakeYear: number;
   batchNumber: string;
+  assignedPpUid?: string;
+  assignedPpName?: string;
   classroomMonths: number;
   liMonths: number;
   dateStart: string;
@@ -340,7 +389,27 @@ export interface SkmTrainee {
   appeals: StudentAppeals;
   hostel: HostelInfo;
   competencies: SkmCompetencyModule[];
+  documentChecklist?: DocumentChecklist;
   quitInfo?: QuitInfo;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type SkmCohortBatchStatus = 'OPEN' | 'FULL' | 'IN_PROGRESS' | 'COMPLETED';
+
+export interface SkmCohortBatch {
+  id: string;
+  batchNumber: number;
+  batchLabel: string;
+  programmeCode: string;
+  programmeName: string;
+  intakeYear: number;
+  quota: number;
+  leadPpUid: string;
+  leadPpName: string;
+  coInstructors: Array<{ uid: string; name: string }>;
+  status: SkmCohortBatchStatus;
   createdBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;

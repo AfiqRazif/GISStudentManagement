@@ -34,6 +34,7 @@ import {
   PaymentTransaction,
   RefCounterKey,
   RefCounters,
+  SkmCohortBatch,
   SkmTrainee,
   UserAccount,
   UserRole,
@@ -275,24 +276,35 @@ export async function fetchDiplomaStudents(): Promise<DiplomaStudent[]> {
   }
 }
 
+function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (val !== undefined) {
+      clean[key] = val;
+    }
+  }
+  return clean;
+}
+
 export async function upsertDiplomaStudent(
   student: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'>,
   isNew: boolean
 ): Promise<void> {
   const path = `students_diploma/${student.id}`;
   try {
-    const { id: _ignored, ...payload } = student;
+    const { id: _ignored, ...rawPayload } = student;
+    const payload = stripUndefinedFields(rawPayload);
     if (isNew) {
       await setDoc(doc(db, 'students_diploma', student.id), {
         ...payload,
-        subjects: payload.subjects.slice(0, 40),
+        subjects: student.subjects.slice(0, 40),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(doc(db, 'students_diploma', student.id), {
         ...payload,
-        subjects: payload.subjects.slice(0, 40),
+        subjects: student.subjects.slice(0, 40),
         updatedAt: serverTimestamp(),
       });
     }
@@ -342,18 +354,19 @@ export async function upsertSkmTrainee(
 ): Promise<void> {
   const path = `students_skm/${trainee.id}`;
   try {
-    const { id: _ignored, ...payload } = trainee;
+    const { id: _ignored, ...rawPayload } = trainee;
+    const payload = stripUndefinedFields(rawPayload);
     if (isNew) {
       await setDoc(doc(db, 'students_skm', trainee.id), {
         ...payload,
-        competencies: payload.competencies.slice(0, 40),
+        competencies: trainee.competencies.slice(0, 40),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(doc(db, 'students_skm', trainee.id), {
         ...payload,
-        competencies: payload.competencies.slice(0, 40),
+        competencies: trainee.competencies.slice(0, 40),
         updatedAt: serverTimestamp(),
       });
     }
@@ -381,6 +394,94 @@ export async function deleteSkmTrainee(docId: string): Promise<void> {
   const path = `students_skm/${docId}`;
   try {
     await deleteDoc(doc(db, 'students_skm', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function bulkAssignSkmBatchAndPp(
+  traineeDocIds: string[],
+  updates: { batchNumber?: string; assignedPpUid?: string; assignedPpName?: string }
+): Promise<void> {
+  if (traineeDocIds.length === 0) return;
+  const path = 'students_skm';
+  try {
+    const patch: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.batchNumber !== undefined) {
+      patch.batchNumber = updates.batchNumber;
+    }
+    if (updates.assignedPpUid !== undefined) {
+      patch.assignedPpUid = updates.assignedPpUid;
+      patch.assignedPpName = updates.assignedPpName ?? '';
+    }
+    for (let i = 0; i < traineeDocIds.length; i += 400) {
+      const chunk = traineeDocIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const docId of chunk) {
+        batch.update(doc(db, 'students_skm', docId), patch);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchSkmBatches(): Promise<SkmCohortBatch[]> {
+  const path = 'skm_batches';
+  try {
+    const q = query(collection(db, path), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ ...(d.data() as SkmCohortBatch), id: d.id }))
+      .sort((a, b) => a.batchNumber - b.batchNumber);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function upsertSkmBatch(
+  batch: Omit<SkmCohortBatch, 'createdAt' | 'updatedAt'>,
+  isNew: boolean
+): Promise<void> {
+  const path = `skm_batches/${batch.id}`;
+  try {
+    const payload = {
+      batchNumber: batch.batchNumber,
+      batchLabel: batch.batchLabel,
+      programmeCode: batch.programmeCode,
+      programmeName: batch.programmeName,
+      intakeYear: batch.intakeYear,
+      quota: batch.quota,
+      leadPpUid: batch.leadPpUid,
+      leadPpName: batch.leadPpName,
+      coInstructors: batch.coInstructors.slice(0, 10),
+      status: batch.status,
+    };
+    if (isNew) {
+      await setDoc(doc(db, 'skm_batches', batch.id), {
+        ...payload,
+        createdBy: batch.createdBy,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(doc(db, 'skm_batches', batch.id), {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSkmBatch(batchId: string): Promise<void> {
+  const path = `skm_batches/${batchId}`;
+  try {
+    await deleteDoc(doc(db, 'skm_batches', batchId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -432,6 +533,14 @@ export async function recordPaymentTransaction(
 export async function uploadAssetFile(folder: string, file: File): Promise<string> {
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const storageRef = ref(storage, `gis/${folder}/${Date.now()}_${safeName}`);
+  await uploadBytes(storageRef, file);
+  return await getDownloadURL(storageRef);
+}
+
+export async function uploadStudentDocumentFile(studentDocId: string, file: File): Promise<string> {
+  const safeDocId = studentDocId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storageRef = ref(storage, `student_docs/${safeDocId}/${Date.now()}_${safeName}`);
   await uploadBytes(storageRef, file);
   return await getDownloadURL(storageRef);
 }
