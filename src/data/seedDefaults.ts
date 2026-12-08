@@ -60,19 +60,19 @@ export const SECTION_I_CHECKLIST_ITEMS: Array<{
   bmLabel: string;
   trackNote: string;
 }> = [
-  { key: 'passportPhotos3', label: '3x Passport Photos', bmLabel: 'Gambar Berukuran Pasport (3 keping)', trackNote: 'ALL' },
-  { key: 'studentIc3', label: '3x Student IC Copies', bmLabel: 'Salinan Kad Pengenalan Pelajar (3 salinan)', trackNote: 'ALL' },
-  { key: 'parentIc2', label: '2x Parent / Guardian IC Copies', bmLabel: 'Salinan KP Ibu / Bapa / Penjaga (2 salinan)', trackNote: 'ALL' },
-  { key: 'guarantorIc2', label: '2x Guarantor IC Copies', bmLabel: 'Salinan KP Penjamin (2 salinan)', trackNote: 'ALL' },
-  { key: 'birthCert2', label: '2x Birth Certificate Copies', bmLabel: 'Salinan Sijil Kelahiran (2 salinan)', trackNote: 'ALL' },
-  { key: 'academicCert2', label: '2x Academic / SPM Cert Copies', bmLabel: 'Salinan Sijil Akademik / SPM (2 salinan)', trackNote: 'ALL' },
-  { key: 'schoolLeavingCert2', label: '2x School Leaving Cert Copies', bmLabel: 'Salinan Sijil Berhenti Sekolah (2 salinan)', trackNote: 'ALL' },
-  { key: 'kokurikulumCert1', label: '1x Co-curricular Cert Copy', bmLabel: 'Salinan Sijil Kokurikulum (1 salinan)', trackNote: 'ALL' },
-  { key: 'parentGuarantorPayslip1', label: '1x Parent / Guarantor Payslip', bmLabel: 'Penyata Gaji / Pengesahan Pendapatan (1 salinan)', trackNote: 'ALL' },
-  { key: 'utilityBillSkm1', label: '1x Utility Bill (SKM)', bmLabel: 'Bil Utiliti Air / Elektrik (1 salinan)', trackNote: 'SKM' },
-  { key: 'sspnStatementDip1', label: '1x SSPN-i Account Statement (Diploma)', bmLabel: 'Penyata Akaun SSPN-i (1 salinan)', trackNote: 'DIPLOMA' },
-  { key: 'cimbStatementPtpk1', label: '1x CIMB Bank Statement (SKM PTPK)', bmLabel: 'Penyata Bank CIMB - PTPK (1 salinan)', trackNote: 'SKM' },
-  { key: 'cimbStatementPtptn1', label: '1x CIMB / Bank Islam Statement (PTPTN)', bmLabel: 'Penyata Bank CIMB / Bank Islam - PTPTN (1 salinan)', trackNote: 'DIPLOMA' },
+  { key: 'passportPhotos3', label: 'Passport Photo', bmLabel: 'Gambar Berukuran Pasport', trackNote: 'ALL' },
+  { key: 'studentIc3', label: 'Student IC (MyKad)', bmLabel: 'Salinan Kad Pengenalan Pelajar', trackNote: 'ALL' },
+  { key: 'parentIc2', label: 'Parent / Guardian IC', bmLabel: 'Salinan KP Ibu / Bapa / Penjaga', trackNote: 'ALL' },
+  { key: 'guarantorIc2', label: 'Guarantor IC', bmLabel: 'Salinan KP Penjamin', trackNote: 'ALL' },
+  { key: 'birthCert2', label: 'Birth Certificate', bmLabel: 'Salinan Sijil Kelahiran', trackNote: 'ALL' },
+  { key: 'academicCert2', label: 'Academic / SPM Certificate', bmLabel: 'Salinan Sijil Akademik / SPM', trackNote: 'ALL' },
+  { key: 'schoolLeavingCert2', label: 'School Leaving Certificate', bmLabel: 'Salinan Sijil Berhenti Sekolah', trackNote: 'ALL' },
+  { key: 'kokurikulumCert1', label: 'Co-curricular Certificate', bmLabel: 'Salinan Sijil Kokurikulum', trackNote: 'ALL' },
+  { key: 'parentGuarantorPayslip1', label: 'Parent / Guarantor Payslip', bmLabel: 'Penyata Gaji / Pengesahan Pendapatan', trackNote: 'ALL' },
+  { key: 'utilityBillSkm1', label: 'Utility Bill (SKM)', bmLabel: 'Bil Utiliti Air / Elektrik', trackNote: 'SKM' },
+  { key: 'sspnStatementDip1', label: 'SSPN-i Account Statement (Diploma)', bmLabel: 'Penyata Akaun SSPN-i', trackNote: 'DIPLOMA' },
+  { key: 'cimbStatementPtpk1', label: 'CIMB Bank Statement (SKM PTPK)', bmLabel: 'Penyata Bank CIMB - PTPK', trackNote: 'SKM' },
+  { key: 'cimbStatementPtptn1', label: 'CIMB / Bank Islam Statement (PTPTN)', bmLabel: 'Penyata Bank CIMB / Bank Islam - PTPTN', trackNote: 'DIPLOMA' },
 ];
 
 export function createDefaultDocumentChecklist(existing?: Partial<DocumentChecklist>): DocumentChecklist {

@@ -40,6 +40,8 @@ import {
 import {
   CombinedUploadResult,
   exportCombinedUploadTemplate,
+  MasterlistMergeResult,
+  parseAndMergeMasterlistUpdate,
   parseAndRouteCombinedUpload,
   parseSpreadsheetFile,
 } from '../services/excelService';
@@ -204,9 +206,12 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
     isLoanFunding: boolean;
   } | null>(null);
 
-  // Bulk Upload State
+  // Bulk Upload & Masterlist Merge State
+  const [bulkMode, setBulkMode] = useState<'CREATE_NEW' | 'MERGE_MASTERLIST'>('CREATE_NEW');
+  const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [uploadingBulk, setUploadingBulk] = useState(false);
   const [bulkResult, setBulkResult] = useState<CombinedUploadResult | null>(null);
+  const [mergeResult, setMergeResult] = useState<MasterlistMergeResult | null>(null);
   const [bulkFileName, setBulkFileName] = useState('');
   const [bulkError, setBulkError] = useState('');
 
@@ -648,9 +653,47 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
     setUploadingBulk(true);
     setBulkError('');
     setBulkResult(null);
+    setMergeResult(null);
     setBulkFileName(file.name);
 
     try {
+      if (bulkMode === 'MERGE_MASTERLIST') {
+        const result = await parseAndMergeMasterlistUpdate(file, {
+          diplomaStudents,
+          skmTrainees,
+          skmBatches,
+          staffUsers,
+          overwriteExisting,
+          actorUid: currentUser.uid,
+          actorRole: currentUser.role,
+        });
+
+        if (
+          result.matchedUpdated === 0 &&
+          result.matchedNoChanges === 0 &&
+          result.unmatchedRows.length === 0
+        ) {
+          setBulkError('The uploaded masterlist spreadsheet contains no data rows.');
+          return;
+        }
+
+        if (result.matchedUpdated > 0) {
+          await logAuditAction({
+            actorUid: currentUser.uid,
+            actorEmail: currentUser.email,
+            actorRole: currentUser.role,
+            action: 'BULK_MASTERLIST_MERGE',
+            targetCollection: 'students_diploma,students_skm',
+            targetId: file.name.slice(0, 120),
+            summary: `Masterlist merge "${file.name}": updated ${result.matchedUpdated} student(s), ${result.matchedNoChanges} unchanged, ${result.unmatchedRows.length} unmatched (overwrite=${overwriteExisting}).`,
+          });
+          await onRefresh();
+        }
+
+        setMergeResult(result);
+        return;
+      }
+
       const rows = await parseSpreadsheetFile(file);
       if (rows.length === 0) {
         setBulkError('The uploaded spreadsheet contains no rows.');
@@ -679,7 +722,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
 
       setBulkResult(result);
     } catch (err) {
-      setBulkError(err instanceof Error ? err.message : 'Failed to process combined spreadsheet.');
+      setBulkError(err instanceof Error ? err.message : 'Failed to process spreadsheet.');
     } finally {
       setUploadingBulk(false);
       e.target.value = '';
@@ -1517,63 +1560,151 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
 
       {tab === 'BULK' && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Step 1: Download Template */}
+          {/* Bulk Operation Mode Switcher */}
+          <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkMode('CREATE_NEW');
+                  setBulkError('');
+                }}
+                className={`px-3.5 py-2 text-xs font-medium rounded border cursor-pointer ${
+                  bulkMode === 'CREATE_NEW'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                Create New Students (Combined Intake Upload)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkMode('MERGE_MASTERLIST');
+                  setBulkError('');
+                }}
+                className={`px-3.5 py-2 text-xs font-medium rounded border cursor-pointer ${
+                  bulkMode === 'MERGE_MASTERLIST'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                Update / Enrich Existing Profiles from Masterlist (Excel)
+              </button>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              {bulkMode === 'CREATE_NEW'
+                ? 'Enroll new students into Diploma and SKM registries.'
+                : 'Fill missing details on already-registered Diploma & SKM records.'}
+            </span>
+          </div>
+
+          {bulkMode === 'CREATE_NEW' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {/* Step 1: Download Template */}
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">Step 1: Download Combined Excel Template</h2>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Highlights only the 6 foundational identity &amp; intake columns (<span className="font-mono">*</span>); Programme Code/Name support fuzzy matching and missing contact details import cleanly.
+                    </p>
+                  </div>
+                  <FileSpreadsheet className="w-5 h-5 text-slate-700 shrink-0" />
+                </div>
+                <div className="text-xs text-slate-600 space-y-1.5">
+                  <div>
+                    <strong className="text-slate-900">6 Compulsory Columns (*):</strong>{' '}
+                    Track*, Student ID*, Full Name*, NRIC / Passport*, Intake / Session*, Registration Date* (YYYY-MM-DD).
+                  </div>
+                  <div>
+                    <strong className="text-slate-900">Optional &amp; Fuzzy Programme Matching:</strong> Provide Programme Code and/or Programme Name. Exact codes/names assign directly; approximate names (e.g. Automotif, Culinary, Business, Electrical, Welding) auto-assign with a <span className="font-mono">Verify Programme</span> flag; blank/unknown entries default to <span className="font-mono">UNASSIGNED</span> (RM 0 fees).
+                  </div>
+                  <div>
+                    <strong className="text-slate-900">Migration-Friendly Contacts:</strong> Empty Phone, Guardian Name/Phone/NRIC, Home Address, or MySPIKE ID import cleanly without skipping and appear in the follow-up table below.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => exportCombinedUploadTemplate(dipProgrammes, skmProgrammes)}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download GIS_Combined_Student_Upload_Template.xlsx
+                </button>
+              </div>
+
+              {/* Step 2: Upload Mixed Excel */}
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">Step 2: Upload &amp; Auto-Route Mixed Spreadsheet</h2>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Rows are rejected only if any of the 6 compulsory fields is blank or eligibility/duplicate checks fail, then routed cleanly into{' '}
+                      <span className="font-mono">students_diploma</span> and <span className="font-mono">students_skm</span>.
+                    </p>
+                  </div>
+                  <Upload className="w-5 h-5 text-slate-700 shrink-0" />
+                </div>
+
+                <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:bg-slate-50 cursor-pointer">
+                  <Upload className="w-6 h-6 text-slate-500 mb-2" />
+                  <span className="text-xs font-medium text-slate-900">
+                    {uploadingBulk
+                      ? `Validating & Routing "${bulkFileName}"...`
+                      : 'Click to upload Combined Excel / CSV (.xlsx, .xls, .csv)'}
+                  </span>
+                  <span className="text-[11px] text-slate-500 mt-1">
+                    Permitted tracks for your role: {canRegisterDiploma ? 'DIPLOMA' : ''}
+                    {canRegisterDiploma && canRegisterSkm ? ' + ' : ''}
+                    {canRegisterSkm ? 'SKM' : ''}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    disabled={uploadingBulk}
+                    onChange={handleBulkUploadFile}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+          ) : (
             <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
               <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Step 1: Download Combined Excel Template</h2>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Enrich &amp; Merge Existing Student Profiles from Legacy Excel Masterlist
+                  </h2>
                   <p className="text-xs text-slate-600 mt-1">
-                    Highlights only the 6 foundational identity &amp; intake columns (<span className="font-mono">*</span>); Programme Code/Name support fuzzy matching and missing contact details import cleanly.
+                    Matches existing Diploma &amp; SKM records automatically by <strong>NRIC / Passport</strong>, <strong>Student ID</strong>, or <strong>Full Name</strong>. Supports English and Bahasa Melayu column headers (<span className="font-mono">No Matrik</span>, <span className="font-mono">No KP</span>, <span className="font-mono">Nama Pelajar</span>, <span className="font-mono">No Tel</span>, <span className="font-mono">Alamat</span>, <span className="font-mono">Penjaga / Waris</span>, <span className="font-mono">Kredit SPM</span>, <span className="font-mono">MySPIKE ID</span>, <span className="font-mono">Batch / Kohort</span>, <span className="font-mono">PP</span>, <span className="font-mono">Pembiayaan</span>, <span className="font-mono">Jumlah Pinjaman</span>, <span className="font-mono">Asrama</span>).
                   </p>
                 </div>
                 <FileSpreadsheet className="w-5 h-5 text-slate-700 shrink-0" />
               </div>
-              <div className="text-xs text-slate-600 space-y-1.5">
-                <div>
-                  <strong className="text-slate-900">6 Compulsory Columns (*):</strong>{' '}
-                  Track*, Student ID*, Full Name*, NRIC / Passport*, Intake / Session*, Registration Date* (YYYY-MM-DD).
-                </div>
-                <div>
-                  <strong className="text-slate-900">Optional &amp; Fuzzy Programme Matching:</strong> Provide Programme Code and/or Programme Name. Exact codes/names assign directly; approximate names (e.g. Automotif, Culinary, Business, Electrical, Welding) auto-assign with a <span className="font-mono">Verify Programme</span> flag; blank/unknown entries default to <span className="font-mono">UNASSIGNED</span> (RM 0 fees).
-                </div>
-                <div>
-                  <strong className="text-slate-900">Migration-Friendly Contacts:</strong> Empty Phone, Guardian Name/Phone/NRIC, Home Address, or MySPIKE ID import cleanly without skipping and appear in the follow-up table below.
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => exportCombinedUploadTemplate(dipProgrammes, skmProgrammes)}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" /> Download GIS_Combined_Student_Upload_Template.xlsx
-              </button>
-            </div>
 
-            {/* Step 2: Upload Mixed Excel */}
-            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Step 2: Upload &amp; Auto-Route Mixed Spreadsheet</h2>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Rows are rejected only if any of the 6 compulsory fields is blank or eligibility/duplicate checks fail, then routed cleanly into{' '}
-                    <span className="font-mono">students_diploma</span> and <span className="font-mono">students_skm</span>.
-                  </p>
-                </div>
-                <Upload className="w-5 h-5 text-slate-700 shrink-0" />
-              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded px-3 py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={overwriteExisting}
+                  onChange={(e) => setOverwriteExisting(e.target.checked)}
+                />
+                <span>
+                  Overwrite already-filled fields{' '}
+                  <span className="font-normal text-slate-500">
+                    (Unchecked by default — fills only blank or placeholder values such as &ldquo;UNREGISTERED&rdquo; or &ldquo;PARENT / GUARDIAN&rdquo;)
+                  </span>
+                </span>
+              </label>
 
               <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:bg-slate-50 cursor-pointer">
                 <Upload className="w-6 h-6 text-slate-500 mb-2" />
                 <span className="text-xs font-medium text-slate-900">
                   {uploadingBulk
-                    ? `Validating & Routing "${bulkFileName}"...`
-                    : 'Click to upload Combined Excel / CSV (.xlsx, .xls, .csv)'}
+                    ? `Matching & Merging "${bulkFileName}"...`
+                    : 'Click to upload Legacy Masterlist Excel / CSV (.xlsx, .xls, .csv)'}
                 </span>
                 <span className="text-[11px] text-slate-500 mt-1">
-                  Permitted tracks for your role: {canRegisterDiploma ? 'DIPLOMA' : ''}
-                  {canRegisterDiploma && canRegisterSkm ? ' + ' : ''}
-                  {canRegisterSkm ? 'SKM' : ''}
+                  Currently comparing against {diplomaStudents.length} Diploma and {skmTrainees.length} SKM records
                 </span>
                 <input
                   type="file"
@@ -1584,7 +1715,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                 />
               </label>
             </div>
-          </div>
+          )}
 
           {bulkError && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded flex items-center gap-2 text-xs text-rose-900">
@@ -1593,7 +1724,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
             </div>
           )}
 
-          {bulkResult && (
+          {bulkMode === 'CREATE_NEW' && bulkResult && (
             <div className="space-y-4">
               <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
@@ -1692,6 +1823,92 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                             <td className="py-2 px-3 text-amber-900 font-medium">
                               {fp.missingFields.length > 0 ? fp.missingFields.join(', ') : '-'}
                             </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {bulkMode === 'MERGE_MASTERLIST' && mergeResult && (
+            <div className="space-y-4">
+              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>Masterlist Merge Summary — {bulkFileName}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 text-xs font-mono">
+                    <span className="text-emerald-700 font-semibold">
+                      Matched &amp; Updated: {mergeResult.matchedUpdated}
+                    </span>
+                    <span className="text-slate-600 font-semibold">
+                      Matched (No Changes): {mergeResult.matchedNoChanges}
+                    </span>
+                    <span className={mergeResult.unmatchedRows.length > 0 ? 'text-rose-700 font-semibold' : 'text-slate-500'}>
+                      Unmatched / Skipped: {mergeResult.unmatchedRows.length}
+                    </span>
+                  </div>
+                </div>
+
+                {mergeResult.updatedDetails.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-y border-slate-200 text-left text-slate-600">
+                          <th className="py-2 px-3 w-24">Track</th>
+                          <th className="py-2 px-3 w-36">Student ID</th>
+                          <th className="py-2 px-3">Full Name</th>
+                          <th className="py-2 px-3">Fields Enriched / Updated</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {mergeResult.updatedDetails.map((item, i) => (
+                          <tr key={`${item.studentId}_${i}`} className="border-b border-slate-100">
+                            <td className="py-2 px-3 font-mono font-semibold text-slate-800">{item.track}</td>
+                            <td className="py-2 px-3 font-mono text-slate-900">{item.studentId}</td>
+                            <td className="py-2 px-3 font-medium text-slate-900">{item.fullName}</td>
+                            <td className="py-2 px-3 text-emerald-800 font-medium">
+                              {item.fieldsUpdated.join(', ')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-600">
+                    No student profiles required updates from this file.
+                  </p>
+                )}
+              </div>
+
+              {mergeResult.unmatchedRows.length > 0 && (
+                <div className="bg-rose-50/60 border border-rose-200 rounded-lg p-5 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-rose-950 border-b border-rose-200 pb-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>Unmatched or Skipped Rows ({mergeResult.unmatchedRows.length})</span>
+                  </div>
+                  <div className="overflow-x-auto bg-white border border-rose-200 rounded">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-rose-50 border-b border-rose-200 text-left text-rose-950">
+                          <th className="py-2 px-3 w-24">Excel Row</th>
+                          <th className="py-2 px-3 w-40">ID / NRIC</th>
+                          <th className="py-2 px-3">Name</th>
+                          <th className="py-2 px-3">Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {mergeResult.unmatchedRows.map((row, i) => (
+                          <tr key={i} className="border-b border-rose-100 last:border-b-0">
+                            <td className="py-2 px-3 font-mono text-slate-700">Row {row.rowNumber}</td>
+                            <td className="py-2 px-3 font-mono text-slate-900">{row.identifier}</td>
+                            <td className="py-2 px-3 font-medium text-slate-900">{row.name}</td>
+                            <td className="py-2 px-3 text-rose-700">{row.reason}</td>
                           </tr>
                         ))}
                       </tbody>

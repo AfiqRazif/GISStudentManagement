@@ -354,7 +354,7 @@ export async function buildStudentDossierPdf(
 
     // Section I Checklist Header
     let cursorY = boxTop - boxHeight - 24;
-    cover.drawText('SECTION I HARDCOPY & DIGITAL ARCHIVE CHECKLIST', {
+    cover.drawText('SECTION I DIGITAL DOCUMENT CHECKLIST (1 SCAN PER ITEM)', {
       x: marginX,
       y: cursorY,
       size: 10,

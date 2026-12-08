@@ -11,13 +11,22 @@ import {
   inferDobFromNric,
   inferGenderFromNric,
 } from '../lib/formatters';
-import { canEditDiplomaIntakeOrContact, canEditSkmIntakeOrContact } from '../lib/rbac';
+import {
+  canEditDiplomaCore,
+  canEditDiplomaIntakeOrContact,
+  canEditSkmCoordinatorFields,
+  canEditSkmCore,
+  canEditSkmIntakeOrContact,
+} from '../lib/rbac';
 import {
   DiplomaProgrammeRule,
   DiplomaStudent,
   FeeScheduleConfig,
+  HostelInfo,
+  SkmCohortBatch,
   SkmProgrammeRule,
   SkmTrainee,
+  UserAccount,
   UserRole,
 } from '../types/gis';
 import { upsertDiplomaStudent, upsertSkmTrainee } from './firestoreService';
@@ -990,4 +999,703 @@ export function exportBodExecutiveWorkbook(
   XLSX.utils.book_append_sheet(wb, wsSkm, 'SKM Summary');
 
   XLSX.writeFile(wb, `GIS_BOD_Summary_${asAtDate}.xlsx`);
+}
+
+export interface MasterlistUnmatchedRow {
+  rowNumber: number;
+  identifier: string;
+  name: string;
+  reason: string;
+}
+
+export interface MasterlistUpdatedDetail {
+  studentId: string;
+  fullName: string;
+  track: 'DIPLOMA' | 'SKM';
+  fieldsUpdated: string[];
+}
+
+export interface MasterlistMergeResult {
+  matchedUpdated: number;
+  matchedNoChanges: number;
+  unmatchedRows: MasterlistUnmatchedRow[];
+  updatedDetails: MasterlistUpdatedDetail[];
+}
+
+export interface MasterlistMergeOptions {
+  diplomaStudents: DiplomaStudent[];
+  skmTrainees: SkmTrainee[];
+  skmBatches: SkmCohortBatch[];
+  staffUsers: UserAccount[];
+  overwriteExisting?: boolean;
+  actorUid: string;
+  actorRole?: UserRole;
+}
+
+function normalizeHeaderKey(header: string): string {
+  return header.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function buildNormalizedRowLookup(row: Record<string, unknown>): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const [rawKey, rawVal] of Object.entries(row)) {
+    const normKey = normalizeHeaderKey(rawKey);
+    if (!normKey) continue;
+    const strVal = rawVal === undefined || rawVal === null ? '' : String(rawVal).trim();
+    if (!map.has(normKey) || (strVal !== '' && map.get(normKey) === '')) {
+      map.set(normKey, strVal);
+    }
+  }
+  return map;
+}
+
+function getMasterlistCell(lookup: Map<string, string>, aliases: string[]): string {
+  for (const alias of aliases) {
+    const val = lookup.get(alias);
+    if (val !== undefined && val !== '') {
+      return val;
+    }
+  }
+  return '';
+}
+
+function normalizeIdentityToken(val: string): string {
+  return (val || '').replace(/[\s-]+/g, '').toUpperCase().trim();
+}
+
+function isBlankOrPlaceholderValue(val: unknown): boolean {
+  const str = String(val ?? '').trim();
+  if (!str) return true;
+  const upper = str.toUpperCase();
+  return (
+    upper === 'PARENT / GUARDIAN' ||
+    upper === 'UNREGISTERED' ||
+    upper === '-' ||
+    upper === 'N/A' ||
+    upper === 'PENDING'
+  );
+}
+
+function parseDiplomaFundingValue(raw: string): DiplomaStudent['fundingMode'] | null {
+  const up = raw.trim().toUpperCase();
+  if (!up) return null;
+  if (up.includes('PTPTN')) return 'PTPTN';
+  if (up.includes('INSTALLMENT') || up.includes('ANSURAN')) return 'CASH_INSTALLMENT';
+  if (up.includes('SPONSOR') || up.includes('TAJA')) return 'SPONSORED';
+  if (up.includes('CASH') || up.includes('TUNAI')) return 'CASH_FULL';
+  return null;
+}
+
+function parseSkmFundingValue(raw: string): SkmTrainee['ptpkStatus'] | null {
+  const up = raw.trim().toUpperCase();
+  if (!up) return null;
+  if (up.includes('PTPK')) return 'PTPK';
+  if (up.includes('CASH') || up.includes('TUNAI') || up.includes('SPONSOR')) return 'CASH';
+  return null;
+}
+
+function parseHostelStatusValue(raw: string): HostelInfo['status'] | null {
+  const up = raw.trim().toUpperCase();
+  if (!up) return null;
+  if (up.includes('CHECKED_OUT') || up.includes('CHECK OUT') || up.includes('KELUAR')) {
+    return 'CHECKED_OUT';
+  }
+  if (
+    up === 'YES' ||
+    up === 'YA' ||
+    up.includes('IN_HOSTEL') ||
+    up.includes('HOSTEL') ||
+    up.includes('ASRAMA')
+  ) {
+    return 'IN_HOSTEL';
+  }
+  if (
+    up === 'NO' ||
+    up === 'TIDAK' ||
+    up.includes('OWN') ||
+    up.includes('SENDIRI') ||
+    up.includes('LUAR')
+  ) {
+    return 'OWN_ACCOMMODATION';
+  }
+  return null;
+}
+
+function parseLoanAmountValue(raw: string): number | null {
+  const cleaned = raw.replace(/[^0-9.]/g, '').trim();
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0 || num > 500000) return null;
+  return num;
+}
+
+function resolvePpStaffMatch(
+  rawPpName: string,
+  ppCandidates: UserAccount[]
+): UserAccount | null {
+  const query = rawPpName.trim().toLowerCase();
+  if (!query) return null;
+  const exact = ppCandidates.find(
+    (u) => u.displayName.trim().toLowerCase() === query || u.email.trim().toLowerCase() === query
+  );
+  if (exact) return exact;
+  return (
+    ppCandidates.find((u) => {
+      const name = u.displayName.trim().toLowerCase();
+      return name.includes(query) || query.includes(name);
+    }) || null
+  );
+}
+
+export async function parseAndMergeMasterlistUpdate(
+  file: File,
+  options: MasterlistMergeOptions
+): Promise<MasterlistMergeResult> {
+  const {
+    diplomaStudents,
+    skmTrainees,
+    skmBatches,
+    staffUsers,
+    overwriteExisting = false,
+    actorRole,
+  } = options;
+
+  const rows = await parseSpreadsheetFile(file);
+  if (rows.length === 0) {
+    return {
+      matchedUpdated: 0,
+      matchedNoChanges: 0,
+      unmatchedRows: [],
+      updatedDetails: [],
+    };
+  }
+
+  const ppCandidates = staffUsers.filter(
+    (u) => u.status === 'ACTIVE' && (u.role === 'PP' || u.role === 'SKM_COORDINATOR')
+  );
+
+  let matchedUpdated = 0;
+  let matchedNoChanges = 0;
+  const unmatchedRows: MasterlistUnmatchedRow[] = [];
+  const updatedDetails: MasterlistUpdatedDetail[] = [];
+
+  for (let idx = 0; idx < rows.length; idx++) {
+    const rawRow = rows[idx];
+    const rowNumber = idx + 2;
+    const lookup = buildNormalizedRowLookup(rawRow);
+
+    if (lookup.size === 0 || Array.from(lookup.values()).every((v) => v === '')) {
+      continue;
+    }
+
+    const rawSid = getMasterlistCell(lookup, [
+      'studentid',
+      'nomatrik',
+      'matricno',
+      'matricnumber',
+      'idpelajar',
+      'nopelajar',
+      'matric',
+    ]);
+    const rawNric = normalizeNricInput(
+      getMasterlistCell(lookup, [
+        'nric',
+        'ic',
+        'nokp',
+        'nokadpengenalan',
+        'nricpassport',
+        'nricorpassport',
+        'icno',
+        'mykad',
+        'kadpengenalan',
+        'passport',
+      ])
+    );
+    const rawName = getMasterlistCell(lookup, [
+      'fullname',
+      'nama',
+      'namapelajar',
+      'namapenuh',
+      'studentname',
+      'name',
+    ]).toUpperCase();
+    const rawTrack = getMasterlistCell(lookup, ['track', 'programtrack', 'aliran']).toUpperCase();
+
+    if (!rawSid && !rawNric && !rawName) {
+      continue;
+    }
+
+    const normNric = normalizeIdentityToken(rawNric);
+    const normSid = rawSid.trim().toUpperCase();
+    const normName = rawName.trim().toUpperCase();
+
+    let matchedDip: DiplomaStudent | undefined;
+    let matchedSkm: SkmTrainee | undefined;
+
+    const preferSkm = rawTrack === 'SKM';
+    const preferDip = rawTrack === 'DIPLOMA';
+
+    // 1. Match by normalized NRIC / Passport
+    if (normNric.length >= 5) {
+      const dipByNric = !preferSkm
+        ? diplomaStudents.find((s) => normalizeIdentityToken(s.nricOrPassport) === normNric)
+        : undefined;
+      const skmByNric = !preferDip
+        ? skmTrainees.find((t) => normalizeIdentityToken(t.nricOrPassport) === normNric)
+        : undefined;
+      if (dipByNric) matchedDip = dipByNric;
+      else if (skmByNric) matchedSkm = skmByNric;
+    }
+
+    // 2. Match by exact Student ID
+    if (!matchedDip && !matchedSkm && normSid) {
+      const dipBySid = !preferSkm
+        ? diplomaStudents.find((s) => s.studentId.trim().toUpperCase() === normSid)
+        : undefined;
+      const skmBySid = !preferDip
+        ? skmTrainees.find((t) => t.studentId.trim().toUpperCase() === normSid)
+        : undefined;
+      if (dipBySid) matchedDip = dipBySid;
+      else if (skmBySid) matchedSkm = skmBySid;
+    }
+
+    // 3. Match by exact uppercase Full Name
+    if (!matchedDip && !matchedSkm && normName.length >= 3) {
+      const dipByName = !preferSkm
+        ? diplomaStudents.find((s) => s.fullName.trim().toUpperCase() === normName)
+        : undefined;
+      const skmByName = !preferDip
+        ? skmTrainees.find((t) => t.fullName.trim().toUpperCase() === normName)
+        : undefined;
+      if (dipByName) matchedDip = dipByName;
+      else if (skmByName) matchedSkm = skmByName;
+    }
+
+    if (!matchedDip && !matchedSkm) {
+      unmatchedRows.push({
+        rowNumber,
+        identifier: rawSid || rawNric || '-',
+        name: rawName || '-',
+        reason: 'No matching Diploma or SKM record found by NRIC, Student ID, or Full Name.',
+      });
+      continue;
+    }
+
+    const phone = getMasterlistCell(lookup, [
+      'phone',
+      'phonenumber',
+      'notel',
+      'notelefon',
+      'telefon',
+      'nohp',
+      'hp',
+      'telpelajar',
+      'mobileno',
+    ]).slice(0, 40);
+    const email = getMasterlistCell(lookup, ['email', 'emel', 'alamatemail', 'alamatemel']).slice(0, 160);
+    const homeAddress = getMasterlistCell(lookup, [
+      'address',
+      'alamat',
+      'homeaddress',
+      'alamatrumah',
+    ]).slice(0, 400);
+    const nationality = getMasterlistCell(lookup, ['nationality', 'warganegara', 'kewarganegaraan']).slice(0, 60);
+    const race = getMasterlistCell(lookup, ['race', 'bangsa', 'kaum']).slice(0, 40);
+    const religion = getMasterlistCell(lookup, ['religion', 'agama']).slice(0, 40);
+
+    const guardianName = getMasterlistCell(lookup, [
+      'guardianname',
+      'namapenjaga',
+      'namawaris',
+      'penjaga',
+      'waris',
+    ])
+      .toUpperCase()
+      .slice(0, 160);
+    const guardianNric = normalizeNricInput(
+      getMasterlistCell(lookup, ['guardiannric', 'icpenjaga', 'nokppenjaga', 'icwaris', 'nokpwaris', 'guardianic'])
+    ).slice(0, 40);
+    const guardianPhone = getMasterlistCell(lookup, [
+      'guardianphone',
+      'guardianphonenumber',
+      'notelpenjaga',
+      'telpenjaga',
+      'notelefonpenjaga',
+      'telwaris',
+      'notelwaris',
+      'hpwaris',
+      'nohpwaris',
+    ]).slice(0, 40);
+    const guardianRel = getMasterlistCell(lookup, [
+      'guardianrelationship',
+      'hubungan',
+      'relationship',
+      'hubunganpenjaga',
+      'hubunganwaris',
+    ]).slice(0, 60);
+
+    const rawSpm = getMasterlistCell(lookup, [
+      'spmcredits',
+      'kreditspm',
+      'spm',
+      'bilkreditspm',
+      'jumlahkreditspm',
+      'spmcreditsqual',
+    ]);
+    const academicQual = getMasterlistCell(lookup, [
+      'academicqual',
+      'kelayakan',
+      'kelayakanakademik',
+      'qualification',
+      'spmcreditsqual',
+    ]).slice(0, 120);
+    const myspikeId = getMasterlistCell(lookup, ['myspikeid', 'myspike', 'nomyspike']).slice(0, 40);
+    const batchVal = getMasterlistCell(lookup, [
+      'batch',
+      'kohort',
+      'batchnumber',
+      'cohort',
+      'intakesession',
+      'sesikemasukan',
+      'intake',
+    ]).slice(0, 40);
+    const ppVal = getMasterlistCell(lookup, ['pp', 'pegawaipenilai', 'assignedpp', 'ppname', 'namapp']).slice(0, 120);
+    const fundingRaw = getMasterlistCell(lookup, [
+      'funding',
+      'pembiayaan',
+      'sumberkewangan',
+      'fundingmode',
+      'ptpkstatus',
+      'penajaan',
+    ]);
+    const loanRaw = getMasterlistCell(lookup, [
+      'loanamount',
+      'jumlahpinjaman',
+      'approvedloan',
+      'approvedloanamount',
+      'approvedptpkamount',
+      'pinjaman',
+    ]);
+    const hostelRaw = getMasterlistCell(lookup, ['hostel', 'asrama', 'hostelstatus', 'penginapan']);
+
+    if (matchedDip) {
+      if (actorRole && !canEditDiplomaIntakeOrContact(actorRole)) {
+        unmatchedRows.push({
+          rowNumber,
+          identifier: matchedDip.studentId,
+          name: matchedDip.fullName,
+          reason: 'Your staff role cannot modify Diploma student records.',
+        });
+        continue;
+      }
+
+      const isFullDipAdmin = !actorRole || canEditDiplomaCore(actorRole);
+      if (!isFullDipAdmin && matchedDip.academicStatus === 'QUIT') {
+        unmatchedRows.push({
+          rowNumber,
+          identifier: matchedDip.studentId,
+          name: matchedDip.fullName,
+          reason: 'Only Diploma Admin or Master Admin can modify a QUIT Diploma student.',
+        });
+        continue;
+      }
+
+      const fieldsUpdated: string[] = [];
+      const updated: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> = {
+        ...matchedDip,
+        guardian: { ...matchedDip.guardian },
+        hostel: { ...matchedDip.hostel },
+      };
+
+      const maybeSetString = (
+        currentVal: string,
+        incomingVal: string,
+        label: string,
+        setter: (v: string) => void
+      ) => {
+        if (!incomingVal || isBlankOrPlaceholderValue(incomingVal)) return;
+        if (overwriteExisting ? currentVal !== incomingVal : isBlankOrPlaceholderValue(currentVal)) {
+          setter(incomingVal);
+          fieldsUpdated.push(label);
+        }
+      };
+
+      const inferredDob = inferDobFromNric(matchedDip.nricOrPassport);
+      if (inferredDob && isBlankOrPlaceholderValue(updated.dob)) {
+        updated.dob = inferredDob;
+        fieldsUpdated.push('DOB');
+      }
+
+      maybeSetString(updated.phone, phone, 'Phone', (v) => (updated.phone = v));
+      maybeSetString(updated.email, email, 'Email', (v) => (updated.email = v));
+      maybeSetString(updated.homeAddress, homeAddress, 'Home Address', (v) => (updated.homeAddress = v));
+      maybeSetString(updated.nationality, nationality, 'Nationality', (v) => (updated.nationality = v));
+      maybeSetString(updated.race, race, 'Race', (v) => (updated.race = v));
+      maybeSetString(updated.religion, religion, 'Religion', (v) => (updated.religion = v));
+
+      maybeSetString(updated.guardian.name, guardianName, 'Guardian Name', (v) => (updated.guardian.name = v));
+      maybeSetString(updated.guardian.nric, guardianNric, 'Guardian NRIC', (v) => (updated.guardian.nric = v));
+      maybeSetString(updated.guardian.phone, guardianPhone, 'Guardian Phone', (v) => (updated.guardian.phone = v));
+      maybeSetString(
+        updated.guardian.relationship,
+        guardianRel,
+        'Guardian Relationship',
+        (v) => (updated.guardian.relationship = v)
+      );
+      if (isBlankOrPlaceholderValue(updated.guardian.address) && (homeAddress || updated.homeAddress)) {
+        updated.guardian.address = homeAddress || updated.homeAddress;
+        fieldsUpdated.push('Guardian Address');
+      }
+
+      const parsedHostel = parseHostelStatusValue(hostelRaw);
+      if (
+        parsedHostel &&
+        (overwriteExisting
+          ? updated.hostel.status !== parsedHostel
+          : updated.hostel.status === 'OWN_ACCOMMODATION' && parsedHostel === 'IN_HOSTEL')
+      ) {
+        updated.hostel.status = parsedHostel;
+        if (parsedHostel === 'IN_HOSTEL' && updated.hostel.deposit === 0) {
+          updated.hostel.deposit = 500;
+        }
+        fieldsUpdated.push('Hostel');
+      }
+
+      if (isFullDipAdmin) {
+        if (batchVal) {
+          maybeSetString(updated.intakeSession, batchVal, 'Intake Session', (v) => (updated.intakeSession = v));
+        }
+        if (rawSpm) {
+          const parsedSpm = Number(rawSpm.replace(/[^0-9]/g, ''));
+          if (Number.isFinite(parsedSpm) && parsedSpm >= 0 && parsedSpm <= 20) {
+            const shouldSetSpm = overwriteExisting
+              ? parsedSpm !== updated.spmCredits
+              : updated.spmCredits <= 3 && parsedSpm > updated.spmCredits;
+            if (shouldSetSpm) {
+              updated.spmCredits = Math.floor(parsedSpm);
+              fieldsUpdated.push('SPM Credits');
+            }
+          }
+        }
+        const parsedFunding = parseDiplomaFundingValue(fundingRaw);
+        if (parsedFunding && overwriteExisting && updated.fundingMode !== parsedFunding) {
+          updated.fundingMode = parsedFunding;
+          updated.ptptnStatus = parsedFunding === 'PTPTN' ? 'NEW' : 'INACTIVE';
+          fieldsUpdated.push('Funding Mode');
+        }
+        const parsedLoan = parseLoanAmountValue(loanRaw);
+        if (
+          parsedLoan !== null &&
+          (overwriteExisting
+            ? updated.approvedLoanAmount !== parsedLoan
+            : updated.approvedLoanAmount === 0 && parsedLoan > 0)
+        ) {
+          updated.approvedLoanAmount = parsedLoan;
+          fieldsUpdated.push('Approved Loan');
+        }
+      }
+
+      if (fieldsUpdated.length === 0) {
+        matchedNoChanges++;
+        continue;
+      }
+
+      try {
+        await upsertDiplomaStudent(updated, false);
+        matchedUpdated++;
+        updatedDetails.push({
+          studentId: updated.studentId,
+          fullName: updated.fullName,
+          track: 'DIPLOMA',
+          fieldsUpdated,
+        });
+      } catch (err) {
+        unmatchedRows.push({
+          rowNumber,
+          identifier: matchedDip.studentId,
+          name: matchedDip.fullName,
+          reason: err instanceof Error ? err.message : 'Failed to save Diploma update.',
+        });
+      }
+    } else if (matchedSkm) {
+      if (actorRole && !canEditSkmIntakeOrContact(actorRole)) {
+        unmatchedRows.push({
+          rowNumber,
+          identifier: matchedSkm.studentId,
+          name: matchedSkm.fullName,
+          reason: 'Your staff role cannot modify SKM trainee records.',
+        });
+        continue;
+      }
+
+      const isFullSkmAdmin = !actorRole || canEditSkmCore(actorRole);
+      const isCoordSkm = !actorRole || canEditSkmCoordinatorFields(actorRole);
+      const canEditContact = isFullSkmAdmin || actorRole === 'FRONT_OFFICE';
+
+      if (!isFullSkmAdmin && matchedSkm.trainingStatus === 'QUIT') {
+        unmatchedRows.push({
+          rowNumber,
+          identifier: matchedSkm.studentId,
+          name: matchedSkm.fullName,
+          reason: 'Only SKM Admin or Master Admin can modify a QUIT trainee.',
+        });
+        continue;
+      }
+
+      const fieldsUpdated: string[] = [];
+      const updated: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
+        ...matchedSkm,
+        guardian: { ...matchedSkm.guardian },
+        hostel: { ...matchedSkm.hostel },
+      };
+
+      const maybeSetString = (
+        currentVal: string,
+        incomingVal: string,
+        label: string,
+        setter: (v: string) => void
+      ) => {
+        if (!incomingVal || isBlankOrPlaceholderValue(incomingVal)) return;
+        if (overwriteExisting ? currentVal !== incomingVal : isBlankOrPlaceholderValue(currentVal)) {
+          setter(incomingVal);
+          fieldsUpdated.push(label);
+        }
+      };
+
+      if (canEditContact) {
+        const inferredDob = inferDobFromNric(matchedSkm.nricOrPassport);
+        if (inferredDob && isBlankOrPlaceholderValue(updated.dob)) {
+          updated.dob = inferredDob;
+          fieldsUpdated.push('DOB');
+        }
+
+        maybeSetString(updated.phone, phone, 'Phone', (v) => (updated.phone = v));
+        maybeSetString(updated.email, email, 'Email', (v) => (updated.email = v));
+        maybeSetString(updated.homeAddress, homeAddress, 'Home Address', (v) => (updated.homeAddress = v));
+        maybeSetString(updated.race, race, 'Race', (v) => (updated.race = v));
+
+        maybeSetString(updated.guardian.name, guardianName, 'Guardian Name', (v) => (updated.guardian.name = v));
+        maybeSetString(updated.guardian.nric, guardianNric, 'Guardian NRIC', (v) => (updated.guardian.nric = v));
+        maybeSetString(updated.guardian.phone, guardianPhone, 'Guardian Phone', (v) => (updated.guardian.phone = v));
+        maybeSetString(
+          updated.guardian.relationship,
+          guardianRel,
+          'Guardian Relationship',
+          (v) => (updated.guardian.relationship = v)
+        );
+        if (isBlankOrPlaceholderValue(updated.guardian.address) && (homeAddress || updated.homeAddress)) {
+          updated.guardian.address = homeAddress || updated.homeAddress;
+          fieldsUpdated.push('Guardian Address');
+        }
+
+        const parsedHostel = parseHostelStatusValue(hostelRaw);
+        if (
+          parsedHostel &&
+          (overwriteExisting
+            ? updated.hostel.status !== parsedHostel
+            : updated.hostel.status === 'OWN_ACCOMMODATION' && parsedHostel === 'IN_HOSTEL')
+        ) {
+          updated.hostel.status = parsedHostel;
+          if (parsedHostel === 'IN_HOSTEL' && updated.hostel.deposit === 0) {
+            updated.hostel.deposit = 500;
+          }
+          fieldsUpdated.push('Hostel');
+        }
+      }
+
+      if (isFullSkmAdmin) {
+        maybeSetString(updated.academicQual, academicQual, 'Academic Qual', (v) => (updated.academicQual = v));
+        const parsedPtpk = parseSkmFundingValue(fundingRaw);
+        if (parsedPtpk && overwriteExisting && updated.ptpkStatus !== parsedPtpk) {
+          updated.ptpkStatus = parsedPtpk;
+          fieldsUpdated.push('Funding (PTPK/CASH)');
+        }
+        const parsedLoan = parseLoanAmountValue(loanRaw);
+        if (
+          parsedLoan !== null &&
+          (overwriteExisting
+            ? updated.approvedPtpkAmount !== parsedLoan
+            : updated.approvedPtpkAmount === 0 && parsedLoan > 0)
+        ) {
+          updated.approvedPtpkAmount = parsedLoan;
+          fieldsUpdated.push('Approved PTPK');
+        }
+      }
+
+      if (isCoordSkm) {
+        maybeSetString(updated.myspikeId, myspikeId, 'MySPIKE ID', (v) => {
+          updated.myspikeId = v;
+          updated.myspikeStatus = 'REGISTERED';
+        });
+
+        let matchedCohortBatch: SkmCohortBatch | undefined;
+        if (batchVal) {
+          maybeSetString(updated.batchNumber, batchVal, 'Batch', (v) => (updated.batchNumber = v));
+          matchedCohortBatch = skmBatches.find(
+            (b) => b.batchLabel.trim().toLowerCase() === batchVal.trim().toLowerCase()
+          );
+        } else if (updated.batchNumber) {
+          matchedCohortBatch = skmBatches.find(
+            (b) => b.batchLabel.trim().toLowerCase() === updated.batchNumber.trim().toLowerCase()
+          );
+        }
+
+        if (ppVal) {
+          const ppMatch = resolvePpStaffMatch(ppVal, ppCandidates);
+          if (ppMatch) {
+            if (overwriteExisting || isBlankOrPlaceholderValue(updated.assignedPpUid)) {
+              if (updated.assignedPpUid !== ppMatch.uid || updated.assignedPpName !== ppMatch.displayName) {
+                updated.assignedPpUid = ppMatch.uid;
+                updated.assignedPpName = ppMatch.displayName;
+                fieldsUpdated.push('Assigned PP');
+              }
+            }
+          } else if (overwriteExisting || isBlankOrPlaceholderValue(updated.assignedPpName)) {
+            if (updated.assignedPpName !== ppVal) {
+              updated.assignedPpName = ppVal;
+              fieldsUpdated.push('Assigned PP');
+            }
+          }
+        } else if (matchedCohortBatch && matchedCohortBatch.leadPpUid) {
+          if (overwriteExisting || isBlankOrPlaceholderValue(updated.assignedPpUid)) {
+            if (updated.assignedPpUid !== matchedCohortBatch.leadPpUid) {
+              updated.assignedPpUid = matchedCohortBatch.leadPpUid;
+              updated.assignedPpName = matchedCohortBatch.leadPpName;
+              fieldsUpdated.push('Assigned PP (via Batch)');
+            }
+          }
+        }
+      }
+
+      if (fieldsUpdated.length === 0) {
+        matchedNoChanges++;
+        continue;
+      }
+
+      try {
+        await upsertSkmTrainee(updated, false);
+        matchedUpdated++;
+        updatedDetails.push({
+          studentId: updated.studentId,
+          fullName: updated.fullName,
+          track: 'SKM',
+          fieldsUpdated,
+        });
+      } catch (err) {
+        unmatchedRows.push({
+          rowNumber,
+          identifier: matchedSkm.studentId,
+          name: matchedSkm.fullName,
+          reason: err instanceof Error ? err.message : 'Failed to save SKM update.',
+        });
+      }
+    }
+  }
+
+  return {
+    matchedUpdated,
+    matchedNoChanges,
+    unmatchedRows,
+    updatedDetails,
+  };
 }
