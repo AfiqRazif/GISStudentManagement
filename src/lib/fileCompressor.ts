@@ -242,6 +242,78 @@ export async function renderPdfPagesToCompressedImages(
   }
 }
 
+export async function convertLargePdfToCompressedPageFiles(
+  file: File,
+  maxPages = 12
+): Promise<File[]> {
+  const pdfjsLib = await import('pdfjs-dist');
+  if (!workerConfigured) {
+    const workerModule = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
+    workerConfigured = true;
+  }
+
+  const data = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({ data });
+  try {
+    const pdf = await loadingTask.promise;
+    const totalPages = Math.min(pdf.numPages, Math.max(1, maxPages));
+    if (totalPages === 0) {
+      throw new Error(`PDF "${file.name}" has no readable pages.`);
+    }
+
+    const baseName = file.name.replace(/\.pdf$/i, '').trim() || 'document';
+    const pageFiles: File[] = [];
+    const maxPageBytes = 500 * 1024;
+
+    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const longestSide = Math.max(baseViewport.width, baseViewport.height) || 1;
+      const renderScale = 1400 / longestSide;
+      const viewport = page.getViewport({ scale: renderScale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Canvas 2D context is unavailable in this browser.');
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+
+      let blob = await canvasToJpegBlob(canvas, 0.75);
+      if (blob.size > maxPageBytes) {
+        const medBlob = await canvasToJpegBlob(canvas, 0.62);
+        if (medBlob.size < blob.size) blob = medBlob;
+      }
+      if (blob.size > maxPageBytes) {
+        const lowBlob = await canvasToJpegBlob(canvas, 0.5);
+        if (lowBlob.size < blob.size) blob = lowBlob;
+      }
+
+      const pageFileName = `${baseName} (Page ${pageNum} of ${totalPages}).jpg`;
+      pageFiles.push(
+        new File([blob], pageFileName, {
+          type: 'image/jpeg',
+          lastModified: file.lastModified || Date.now(),
+        })
+      );
+    }
+
+    if (pageFiles.length === 0) {
+      throw new Error(`Could not render any pages from "${file.name}".`);
+    }
+    return pageFiles;
+  } finally {
+    await loadingTask.destroy();
+  }
+}
+
 export function formatBytesReadable(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;

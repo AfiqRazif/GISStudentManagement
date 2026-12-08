@@ -696,6 +696,11 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
                 actorEmail={currentUser.email}
                 canEdit={canDocs}
                 canFillProfileFields={canIntakeContact}
+                studentName={editing.fullName}
+                studentId={editing.studentId}
+                nricOrPassport={editing.nricOrPassport}
+                programmeLabel={`${editing.programmeCode} - ${editing.programmeName}`}
+                intakeLabel={editing.intakeSession}
                 onChangeChecklist={(nextChecklist) => setEditing({ ...editing, documentChecklist: nextChecklist })}
                 onApplyExtractedData={applyExtractedToEditing}
               />

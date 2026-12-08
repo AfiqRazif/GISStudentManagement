@@ -48,7 +48,7 @@ import {
 import { matchDiplomaProgramme, matchSkmProgramme } from '../services/excelService';
 import {
   logAuditAction,
-  uploadStudentDocumentFile,
+  uploadStudentDocumentFiles,
   upsertDiplomaStudent,
   upsertSkmTrainee,
 } from '../services/firestoreService';
@@ -688,10 +688,21 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
     for (let i = 0; i < queuedFiles.length; i++) {
       const item = queuedFiles[i];
+      const remainingSlots = 30 - mergedAttachments.length;
+      if (remainingSlots <= 0) {
+        throw new Error(
+          'Maximum of 30 attachments per student record reached while archiving folder pages.'
+        );
+      }
       setUploadProgressText(
         `Uploading file ${i + 1} of ${queuedFiles.length}: ${item.file.name} (${formatBytesReadable(item.compressedSize)})...`
       );
-      const url = await uploadStudentDocumentFile(docId, item.file, targetTrack);
+      const uploadedPages = await uploadStudentDocumentFiles(
+        docId,
+        item.file,
+        targetTrack,
+        Math.min(12, remainingSlots)
+      );
 
       const isChecklistKey = item.category !== 'applicationForm' && item.category !== 'other';
       const checklistKey: DocumentChecklistKey | 'OTHER' = isChecklistKey
@@ -703,20 +714,28 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       }
 
       const metaLabel = FOLDER_DOC_CATEGORY_OPTIONS.find((o) => o.value === item.category)?.label;
-      const att: StudentDocumentAttachment = {
-        key: checklistKey,
-        label:
-          item.category === 'applicationForm'
-            ? 'Application Form / Offer Letter (GIS/SR08/APP24)'
-            : item.suggestedLabel.trim() || metaLabel || item.file.name,
-        fileName: item.file.name,
-        url,
-        mimeType: item.mimeType,
-        uploadedAt: new Date().toISOString(),
-        uploadedBy: currentUser.email,
-      };
-      mergedAttachments.push(att);
-      newAttachments.push(att);
+      const baseLabel =
+        item.category === 'applicationForm'
+          ? 'Application Form / Offer Letter (GIS/SR08/APP24)'
+          : item.suggestedLabel.trim() || metaLabel || item.file.name;
+
+      for (let p = 0; p < uploadedPages.length; p++) {
+        const uploaded = uploadedPages[p];
+        const att: StudentDocumentAttachment = {
+          key: checklistKey,
+          label:
+            uploadedPages.length > 1
+              ? `${baseLabel} (Page ${p + 1}/${uploadedPages.length})`
+              : baseLabel,
+          fileName: uploaded.fileName,
+          url: uploaded.url,
+          mimeType: uploaded.mimeType,
+          uploadedAt: new Date().toISOString(),
+          uploadedBy: currentUser.email,
+        };
+        mergedAttachments.push(att);
+        newAttachments.push(att);
+      }
     }
 
     checklist.attachments = mergedAttachments;

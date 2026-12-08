@@ -24,6 +24,7 @@ import {
   DEFAULT_REF_COUNTERS,
   DEFAULT_SKM_FEE_SCHEDULE,
 } from '../data/seedDefaults';
+import { convertLargePdfToCompressedPageFiles } from '../lib/fileCompressor';
 import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import {
   AcademicCalendarConfig,
@@ -537,6 +538,14 @@ export async function uploadAssetFile(folder: string, file: File): Promise<strin
   return await getDownloadURL(storageRef);
 }
 
+export interface UploadedStudentDocResult {
+  url: string;
+  fileName: string;
+  mimeType: string;
+  file: File;
+  wasSplitFromPdf: boolean;
+}
+
 const MAX_FIRESTORE_DOC_RAW_BYTES = 680 * 1024;
 const MAX_FIRESTORE_DATA_URL_CHARS = 950000;
 const SAFE_DATA_URL_PATTERN = /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,/i;
@@ -556,71 +565,134 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-export async function uploadStudentDocumentFile(
+async function saveFileToFirestoreStoredDocs(
+  trackCollection: 'students_diploma' | 'students_skm',
+  safeDocId: string,
+  file: File
+): Promise<string> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('You must be signed in as active staff to save scanned documents.');
+  }
+  const dataUrl = await readFileAsDataUrl(file);
+  if (dataUrl.length > MAX_FIRESTORE_DATA_URL_CHARS) {
+    throw new Error(
+      `File "${file.name}" exceeds the Firestore inline document limit after encoding.`
+    );
+  }
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const docFileId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `${trackCollection}/${safeDocId}/storedDocs/${docFileId}`;
+  try {
+    await setDoc(doc(db, trackCollection, safeDocId, 'storedDocs', docFileId), {
+      fileName: (file.name.trim() || safeName || 'document').slice(0, 200),
+      mimeType: (file.type || 'application/octet-stream').slice(0, 60),
+      dataUrl,
+      uploadedBy: uid,
+      createdAt: serverTimestamp(),
+    });
+    return `firestore-doc://${trackCollection}/${safeDocId}/storedDocs/${docFileId}`;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function uploadStudentDocumentFiles(
   studentDocId: string,
   file: File,
-  trackHint?: 'DIPLOMA' | 'SKM'
-): Promise<string> {
+  trackHint?: 'DIPLOMA' | 'SKM',
+  maxSplitPages = 12
+): Promise<UploadedStudentDocResult[]> {
   const safeDocId = studentDocId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const trackCollection =
+  const trackCollection: 'students_diploma' | 'students_skm' =
     trackHint === 'SKM' || (!trackHint && safeDocId.startsWith('skm_'))
       ? 'students_skm'
       : 'students_diploma';
 
   if (file.size <= MAX_FIRESTORE_DOC_RAW_BYTES) {
-    const uid = auth.currentUser?.uid;
-    if (!uid) {
-      throw new Error('You must be signed in as active staff to save scanned documents.');
-    }
     const dataUrl = await readFileAsDataUrl(file);
     if (dataUrl.length <= MAX_FIRESTORE_DATA_URL_CHARS) {
-      const docFileId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const path = `${trackCollection}/${safeDocId}/storedDocs/${docFileId}`;
-      try {
-        await setDoc(doc(db, trackCollection, safeDocId, 'storedDocs', docFileId), {
-          fileName: (file.name.trim() || safeName || 'document').slice(0, 200),
-          mimeType: (file.type || 'application/octet-stream').slice(0, 60),
-          dataUrl,
-          uploadedBy: uid,
-          createdAt: serverTimestamp(),
-        });
-        return `firestore-doc://${trackCollection}/${safeDocId}/storedDocs/${docFileId}`;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, path);
-      }
+      const url = await saveFileToFirestoreStoredDocs(trackCollection, safeDocId, file);
+      return [
+        {
+          url,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          file,
+          wasSplitFromPdf: false,
+        },
+      ];
     }
   }
 
+  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  const timeoutMs = isPdf ? 4000 : 12000;
   const storageRef = ref(storage, `student_docs/${safeDocId}/${Date.now()}_${safeName}`);
+
   try {
-    return await Promise.race<string>([
+    const downloadUrl = await Promise.race<string>([
       (async () => {
         await uploadBytes(storageRef, file);
         return await getDownloadURL(storageRef);
       })(),
       new Promise<string>((_, reject) =>
-        setTimeout(() => reject(new Error('storage/timeout')), 12000)
+        setTimeout(() => reject(new Error('storage/timeout')), timeoutMs)
       ),
     ]);
+    return [
+      {
+        url: downloadUrl,
+        fileName: file.name,
+        mimeType: file.type || (isPdf ? 'application/pdf' : 'application/octet-stream'),
+        file,
+        wasSplitFromPdf: false,
+      },
+    ];
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     const code = (error as { code?: string })?.code || '';
-    if (
+    const isStorageUnavailable =
       code.includes('storage/unknown') ||
       code.includes('storage/bucket-not-found') ||
       code.includes('storage/unauthenticated') ||
       code.includes('storage/unauthorized') ||
       msg.includes('storage/unknown') ||
       msg.includes('storage/timeout') ||
-      msg.toLowerCase().includes('bucket')
-    ) {
+      msg.toLowerCase().includes('bucket');
+
+    if (isPdf && isStorageUnavailable) {
+      const pageFiles = await convertLargePdfToCompressedPageFiles(file, maxSplitPages);
+      const uploadedPages: UploadedStudentDocResult[] = [];
+      for (const pageFile of pageFiles) {
+        const pageUrl = await saveFileToFirestoreStoredDocs(trackCollection, safeDocId, pageFile);
+        uploadedPages.push({
+          url: pageUrl,
+          fileName: pageFile.name,
+          mimeType: 'image/jpeg',
+          file: pageFile,
+          wasSplitFromPdf: true,
+        });
+      }
+      return uploadedPages;
+    }
+
+    if (isStorageUnavailable) {
       throw new Error(
-        'Firebase Storage bucket is not enabled for large PDFs (>680KB). Please upload JPG/PNG scans (auto-compressed) or enable Storage in Firebase Console.'
+        'Firebase Storage bucket is not enabled for large files (>680KB). Please upload JPG/PNG scans (auto-compressed) or PDF files.'
       );
     }
     throw error;
   }
+}
+
+export async function uploadStudentDocumentFile(
+  studentDocId: string,
+  file: File,
+  trackHint?: 'DIPLOMA' | 'SKM'
+): Promise<string> {
+  const results = await uploadStudentDocumentFiles(studentDocId, file, trackHint);
+  return results[0].url;
 }
 
 export async function resolveStudentAttachmentUrl(url: string): Promise<string> {

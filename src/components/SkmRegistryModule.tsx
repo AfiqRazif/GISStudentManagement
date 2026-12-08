@@ -1110,6 +1110,11 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
                 actorEmail={currentUser.email}
                 canEdit={canDocs}
                 canFillProfileFields={canDemographicsContact}
+                studentName={editing.fullName}
+                studentId={editing.studentId}
+                nricOrPassport={editing.nricOrPassport}
+                programmeLabel={`${editing.programmeCode} - ${editing.programmeName}`}
+                intakeLabel={`${editing.intakeYear} (${editing.batchNumber})`}
                 onChangeChecklist={(nextChecklist) => setEditing({ ...editing, documentChecklist: nextChecklist })}
                 onApplyExtractedData={applyExtractedToEditing}
               />
