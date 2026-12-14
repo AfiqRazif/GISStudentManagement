@@ -403,15 +403,15 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
 
     const updates: { batchNumber?: string; assignedPpUid?: string; assignedPpName?: string } = {};
     if (bulkBatchLabel !== '__KEEP__') {
-      updates.batchNumber = bulkBatchLabel;
+      updates.batchNumber = bulkBatchLabel.trim().slice(0, 60);
     }
     if (bulkPpUid === '') {
       updates.assignedPpUid = '';
       updates.assignedPpName = '';
     } else if (bulkPpUid !== '__KEEP__') {
       const ppUser = ppCandidates.find((u) => u.uid === bulkPpUid);
-      updates.assignedPpUid = bulkPpUid;
-      updates.assignedPpName = ppUser?.displayName || '';
+      updates.assignedPpUid = bulkPpUid.trim().slice(0, 128);
+      updates.assignedPpName = (ppUser?.displayName || '').trim().slice(0, 160);
     }
 
     setApplyingBulk(true);
@@ -493,12 +493,12 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
     setMsg('');
     try {
       await bulkUpdateSkmTrainees(selectedIds, {
-        programmeCode: prog.code,
-        programmeName: prog.name,
-        nossCode: prog.nossCode,
-        tahap: prog.tahap,
-        classroomMonths: prog.classroomMonths,
-        liMonths: prog.liMonths,
+        programmeCode: String(prog.code || 'SKM').trim().slice(0, 60),
+        programmeName: String(prog.name || prog.code || 'SKM Programme').trim().slice(0, 250),
+        nossCode: String(prog.nossCode || '').trim().slice(0, 120),
+        tahap: String(prog.tahap || '').trim().slice(0, 40),
+        classroomMonths: Math.max(0, Math.min(60, Math.round(Number(prog.classroomMonths || 0)))),
+        liMonths: Math.max(0, Math.min(36, Math.round(Number(prog.liMonths || 0)))),
         programmeNeedsReview: false,
         programmeReviewNote: '',
       });

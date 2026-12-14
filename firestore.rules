@@ -255,16 +255,16 @@ service cloud.firestore {
       && isBoundedString(data.email, 160)
       && isBoundedString(data.homeAddress, 400)
       && data.spmCredits is int && data.spmCredits >= 0 && data.spmCredits <= 20
-      && isNonEmptyString(data.programmeCode, 40)
-      && isNonEmptyString(data.programmeName, 160)
-      && isNonEmptyString(data.mqaCode, 40)
-      && isNonEmptyString(data.intakeSession, 40)
-      && isBoundedString(data.dateStart, 24)
-      && isBoundedString(data.expectedEndDate, 24)
+      && isBoundedString(data.programmeCode, 60)
+      && isBoundedString(data.programmeName, 250)
+      && isBoundedString(data.mqaCode, 80)
+      && isBoundedString(data.intakeSession, 60)
+      && isBoundedString(data.dateStart, 40)
+      && isBoundedString(data.expectedEndDate, 40)
       && data.currentPart is int && data.currentPart >= 1 && data.currentPart <= 11
       && data.academicStatus in ['MIGRATION_STAGING', 'ACTIVE_GIS', 'ACTIVE_PRACTICAL', 'COMPLETED_PRACTICAL', 'DEFERRED', 'ITQ', 'QUIT', 'MIA', 'COMPLETED']
       && data.eiptsSyncStatus in ['SYNCED', 'PENDING_QUARTERLY_UPDATE']
-      && isBoundedString(data.feeScheduleVersion, 80)
+      && isBoundedString(data.feeScheduleVersion, 120)
       && data.guardian is map
       && data.fundingMode in ['PTPTN', 'CASH_FULL', 'CASH_INSTALLMENT', 'SPONSORED']
       && data.ptptnStatus in ['NEW', 'EXISTING', 'FULLY_RECEIVED', 'FAILED', 'INACTIVE']
@@ -339,37 +339,37 @@ service cloud.firestore {
         'programmeNeedsReview', 'programmeReviewNote', 'assignedPpUid', 'assignedPpName',
         'createdBy', 'createdAt', 'updatedAt'
       ])
-      && isNonEmptyString(data.studentId, 40)
-      && isBoundedString(data.myspikeId, 40)
+      && isNonEmptyString(data.studentId, 60)
+      && isBoundedString(data.myspikeId, 60)
       && data.myspikeStatus in ['REGISTERED', 'UNREGISTERED']
-      && isNonEmptyString(data.fullName, 160)
-      && isNonEmptyString(data.nricOrPassport, 40)
+      && isNonEmptyString(data.fullName, 200)
+      && isBoundedString(data.nricOrPassport, 40)
       && data.gender in ['MALE', 'FEMALE']
-      && isBoundedString(data.dob, 24)
-      && isBoundedString(data.race, 40)
-      && isBoundedString(data.academicQual, 120)
+      && isBoundedString(data.dob, 40)
+      && isBoundedString(data.race, 60)
+      && isBoundedString(data.academicQual, 200)
       && data.okuStatus in ['NO', 'YES']
-      && isBoundedString(data.okuDetails, 200)
-      && isBoundedString(data.phone, 40)
+      && isBoundedString(data.okuDetails, 300)
+      && isBoundedString(data.phone, 60)
       && isBoundedString(data.email, 160)
-      && isBoundedString(data.homeAddress, 400)
-      && isNonEmptyString(data.programmeCode, 40)
-      && isNonEmptyString(data.programmeName, 160)
-      && isNonEmptyString(data.nossCode, 40)
-      && isNonEmptyString(data.tahap, 32)
-      && data.intakeYear is int && data.intakeYear >= 2000 && data.intakeYear <= 2040
-      && isNonEmptyString(data.batchNumber, 40)
-      && data.classroomMonths is int && data.classroomMonths >= 0 && data.classroomMonths <= 48
-      && data.liMonths is int && data.liMonths >= 0 && data.liMonths <= 24
-      && isBoundedString(data.dateStart, 24)
-      && isBoundedString(data.industrialTrainingStart, 24)
-      && isBoundedString(data.projectedDateEnd, 24)
-      && isBoundedString(data.deferredFinalExamDate, 24)
+      && isBoundedString(data.homeAddress, 500)
+      && isBoundedString(data.programmeCode, 60)
+      && isBoundedString(data.programmeName, 250)
+      && isBoundedString(data.nossCode, 120)
+      && isBoundedString(data.tahap, 40)
+      && data.intakeYear is int && data.intakeYear >= 1990 && data.intakeYear <= 2050
+      && isBoundedString(data.batchNumber, 60)
+      && data.classroomMonths is number && data.classroomMonths >= 0 && data.classroomMonths <= 60
+      && data.liMonths is number && data.liMonths >= 0 && data.liMonths <= 36
+      && isBoundedString(data.dateStart, 40)
+      && isBoundedString(data.industrialTrainingStart, 40)
+      && isBoundedString(data.projectedDateEnd, 40)
+      && isBoundedString(data.deferredFinalExamDate, 40)
       && data.hostCompany is map
       && data.ptpkStatus in ['PTPK', 'CASH']
       && data.approvedPtpkAmount is number && data.approvedPtpkAmount >= 0
       && data.trainingStatus in ['MIGRATION_STAGING', 'ACTIVE_GIS', 'ACTIVE_LI', 'TRAINING_ENDED', 'MIA', 'MC', 'ITQ', 'QUIT', 'COMPLETE', 'FAILED_REPEAT']
-      && isBoundedString(data.feeScheduleVersion, 80)
+      && isBoundedString(data.feeScheduleVersion, 120)
       && data.guardian is map
       && data.balances is map
       && data.appeals is map
@@ -379,7 +379,7 @@ service cloud.firestore {
       && (!('programmeNeedsReview' in data) || data.programmeNeedsReview is bool)
       && (!('programmeReviewNote' in data) || isBoundedString(data.programmeReviewNote, 300))
       && (!('assignedPpUid' in data) || isBoundedString(data.assignedPpUid, 128))
-      && (!('assignedPpName' in data) || isBoundedString(data.assignedPpName, 120))
+      && (!('assignedPpName' in data) || isBoundedString(data.assignedPpName, 160))
       && isNonEmptyString(data.createdBy, 128)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -398,9 +398,9 @@ service cloud.firestore {
       ])
       && data.batchNumber is int && data.batchNumber >= 1 && data.batchNumber <= 999
       && isNonEmptyString(data.batchLabel, 40)
-      && isNonEmptyString(data.programmeCode, 16)
-      && isNonEmptyString(data.programmeName, 160)
-      && data.intakeYear is int && data.intakeYear >= 2020 && data.intakeYear <= 2040
+      && isNonEmptyString(data.programmeCode, 40)
+      && isNonEmptyString(data.programmeName, 200)
+      && data.intakeYear is int && data.intakeYear >= 2000 && data.intakeYear <= 2050
       && data.quota is int && data.quota >= 1 && data.quota <= 500
       && isBoundedString(data.leadPpUid, 128)
       && isBoundedString(data.leadPpName, 120)
