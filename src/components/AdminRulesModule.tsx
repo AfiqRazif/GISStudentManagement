@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Calendar, Upload, CheckCircle2, FileText, Plus, Trash2, AlertCircle } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { formatRM } from '../lib/formatters';
-import { logAuditAction, publishAcademicCalendar, publishFeeSchedule } from '../services/firestoreService';
+import { logAuditAction, publishAcademicCalendar, publishFeeSchedule, updateFeeScheduleProgrammes } from '../services/firestoreService';
 import {
   AcademicCalendarConfig,
   CalendarSemesterBlock,
@@ -30,6 +30,7 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
   const [activeTab, setActiveTab] = useState<RuleTab>('CALENDAR');
   const [extracting, setExtracting] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [togglingLegacyKey, setTogglingLegacyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -181,6 +182,45 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
 
   const diplomaSchedules = feeSchedules.filter((f) => f.track === 'DIPLOMA');
   const skmSchedules = feeSchedules.filter((f) => f.track === 'SKM');
+
+  const handleTogglePublishedLegacy = async (
+    sched: FeeScheduleConfig,
+    progCode: string,
+    nextLegacy: boolean
+  ) => {
+    const toggleKey = `${sched.id}:${progCode}`;
+    setTogglingLegacyKey(toggleKey);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const nextProgrammes =
+        sched.track === 'DIPLOMA'
+          ? (sched.programmes as DiplomaProgrammeRule[]).map((p) =>
+              p.code === progCode ? { ...p, isLegacy: nextLegacy } : p
+            )
+          : (sched.programmes as SkmProgrammeRule[]).map((p) =>
+              p.code === progCode ? { ...p, isLegacy: nextLegacy } : p
+            );
+      await updateFeeScheduleProgrammes(sched.id, nextProgrammes);
+      await logAuditAction({
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        actorRole: currentUser.role,
+        action: 'UPDATE_PROGRAMME_LEGACY_FLAG',
+        targetCollection: 'config_fee_schedules',
+        targetId: sched.id,
+        summary: `${nextLegacy ? 'Marked' : 'Unmarked'} ${sched.track} programme ${progCode} as Legacy / Closed in ${sched.versionCode}.`,
+      });
+      setSuccessMsg(
+        `${progCode} ${nextLegacy ? 'marked as Legacy / Closed (hidden from new intake dropdowns)' : 'restored as an Active intake programme'}.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update Legacy / Closed status.');
+    } finally {
+      setTogglingLegacyKey(null);
+    }
+  };
 
   const updateStagedSemester = (idx: number, field: keyof CalendarSemesterBlock, val: string) => {
     if (!stagedCalendar) return;
@@ -454,6 +494,7 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                     <th className="py-2 px-2 text-right">Promo (RM)</th>
                     <th className="py-2 px-2 text-right">Sems</th>
                     <th className="py-2 px-2 text-right">Uniform</th>
+                    <th className="py-2 px-2 text-center">Legacy / Closed</th>
                     <th className="py-2 px-2"></th>
                   </tr>
                 </thead>
@@ -468,6 +509,18 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                       <td className="py-1.5 px-2 text-right"><input type="number" value={p.promoTuition} onChange={(e) => { const next = [...stagedFee.programmes] as DiplomaProgrammeRule[]; next[idx] = { ...p, promoTuition: Number(e.target.value) }; setStagedFee({ ...stagedFee, programmes: next }); }} className="w-24 px-1.5 py-1 border border-slate-200 rounded text-right font-mono" /></td>
                       <td className="py-1.5 px-2 text-right"><input type="number" value={p.semesters} onChange={(e) => { const next = [...stagedFee.programmes] as DiplomaProgrammeRule[]; next[idx] = { ...p, semesters: Number(e.target.value) }; setStagedFee({ ...stagedFee, programmes: next }); }} className="w-14 px-1.5 py-1 border border-slate-200 rounded text-right font-mono" /></td>
                       <td className="py-1.5 px-2 text-right"><input type="number" value={p.uniformFee} onChange={(e) => { const next = [...stagedFee.programmes] as DiplomaProgrammeRule[]; next[idx] = { ...p, uniformFee: Number(e.target.value) }; setStagedFee({ ...stagedFee, programmes: next }); }} className="w-20 px-1.5 py-1 border border-slate-200 rounded text-right font-mono" /></td>
+                      <td className="py-1.5 px-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(p.isLegacy)}
+                          onChange={(e) => {
+                            const next = [...stagedFee.programmes] as DiplomaProgrammeRule[];
+                            next[idx] = { ...p, isLegacy: e.target.checked };
+                            setStagedFee({ ...stagedFee, programmes: next });
+                          }}
+                          title="Mark as Legacy / Closed (hidden from new intake dropdowns)"
+                        />
+                      </td>
                       <td className="py-1.5 px-2">
                         <button type="button" onClick={() => setStagedFee({ ...stagedFee, programmes: stagedFee.programmes.filter((_, i) => i !== idx) })} className="text-rose-600 hover:text-rose-800 p-1 cursor-pointer">
                           <Trash2 className="w-3.5 h-3.5" />
@@ -489,6 +542,7 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                     <th className="py-2 px-2 text-right">X (Class)</th>
                     <th className="py-2 px-2 text-right">Y (LI)</th>
                     <th className="py-2 px-2 text-right">Uniform</th>
+                    <th className="py-2 px-2 text-center">Legacy / Closed</th>
                     <th className="py-2 px-2"></th>
                   </tr>
                 </thead>
@@ -503,6 +557,18 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                       <td className="py-1.5 px-2 text-right"><input type="number" value={p.classroomMonths} onChange={(e) => { const next = [...stagedFee.programmes] as SkmProgrammeRule[]; next[idx] = { ...p, classroomMonths: Number(e.target.value) }; setStagedFee({ ...stagedFee, programmes: next }); }} className="w-14 px-1.5 py-1 border border-slate-200 rounded text-right font-mono" /></td>
                       <td className="py-1.5 px-2 text-right"><input type="number" value={p.liMonths} onChange={(e) => { const next = [...stagedFee.programmes] as SkmProgrammeRule[]; next[idx] = { ...p, liMonths: Number(e.target.value) }; setStagedFee({ ...stagedFee, programmes: next }); }} className="w-14 px-1.5 py-1 border border-slate-200 rounded text-right font-mono" /></td>
                       <td className="py-1.5 px-2 text-right"><input type="number" value={p.uniformFee} onChange={(e) => { const next = [...stagedFee.programmes] as SkmProgrammeRule[]; next[idx] = { ...p, uniformFee: Number(e.target.value) }; setStagedFee({ ...stagedFee, programmes: next }); }} className="w-20 px-1.5 py-1 border border-slate-200 rounded text-right font-mono" /></td>
+                      <td className="py-1.5 px-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(p.isLegacy)}
+                          onChange={(e) => {
+                            const next = [...stagedFee.programmes] as SkmProgrammeRule[];
+                            next[idx] = { ...p, isLegacy: e.target.checked };
+                            setStagedFee({ ...stagedFee, programmes: next });
+                          }}
+                          title="Mark as Legacy / Closed (hidden from new intake dropdowns)"
+                        />
+                      </td>
                       <td className="py-1.5 px-2">
                         <button type="button" onClick={() => setStagedFee({ ...stagedFee, programmes: stagedFee.programmes.filter((_, i) => i !== idx) })} className="text-rose-600 hover:text-rose-800 p-1 cursor-pointer">
                           <Trash2 className="w-3.5 h-3.5" />
@@ -625,21 +691,43 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                       <th className="py-2 px-3 text-right">Promo 2026</th>
                       <th className="py-2 px-3 text-right">Semesters</th>
                       <th className="py-2 px-3 text-right">Uniform</th>
+                      <th className="py-2 px-3 text-center">Legacy / Closed</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(sched.programmes as DiplomaProgrammeRule[]).map((p) => (
-                      <tr key={p.code} className="border-b border-slate-100">
-                        <td className="py-2 px-3 font-mono">{p.code}</td>
-                        <td className="py-2 px-3 font-semibold text-slate-900">{p.shortCode}</td>
-                        <td className="py-2 px-3 text-slate-800">{p.name}</td>
-                        <td className="py-2 px-3 font-mono text-slate-600">{p.mqaCode}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">{formatRM(p.originalTuition)}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">{formatRM(p.promoTuition)}</td>
-                        <td className="py-2 px-3 text-right tabular-nums">{p.semesters}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums">{formatRM(p.uniformFee)}</td>
-                      </tr>
-                    ))}
+                    {(sched.programmes as DiplomaProgrammeRule[]).map((p) => {
+                      const toggleKey = `${sched.id}:${p.code}`;
+                      return (
+                        <tr key={p.code} className={`border-b border-slate-100 ${p.isLegacy ? 'bg-slate-50/70' : ''}`}>
+                          <td className="py-2 px-3 font-mono">{p.code}</td>
+                          <td className="py-2 px-3 font-semibold text-slate-900">{p.shortCode}</td>
+                          <td className="py-2 px-3 text-slate-800">
+                            <span>{p.name}</span>
+                            {p.isLegacy && (
+                              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-semibold">
+                                LEGACY / CLOSED
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-600">{p.mqaCode}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">{formatRM(p.originalTuition)}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">{formatRM(p.promoTuition)}</td>
+                          <td className="py-2 px-3 text-right tabular-nums">{p.semesters}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{formatRM(p.uniformFee)}</td>
+                          <td className="py-2 px-3 text-center">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(p.isLegacy)}
+                                disabled={togglingLegacyKey === toggleKey}
+                                onChange={(e) => handleTogglePublishedLegacy(sched, p.code, e.target.checked)}
+                              />
+                              <span>{p.isLegacy ? 'Closed' : 'Active'}</span>
+                            </label>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -675,23 +763,45 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                       <th className="py-2 px-3 text-right">X + Y Mos</th>
                       <th className="py-2 px-3 text-right">Uniform</th>
                       <th className="py-2 px-3">Entry Gate</th>
+                      <th className="py-2 px-3 text-center">Legacy / Closed</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(sched.programmes as SkmProgrammeRule[]).map((p) => (
-                      <tr key={p.code} className="border-b border-slate-100">
-                        <td className="py-2 px-3 font-mono font-semibold">{p.code}</td>
-                        <td className="py-2 px-3 text-slate-900">{p.name}</td>
-                        <td className="py-2 px-3 font-mono text-slate-600">{p.nossCode}</td>
-                        <td className="py-2 px-3">{p.tahap}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">{formatRM(p.tuitionFee)}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums">{p.classroomMonths} + {p.liMonths} mos</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums">{formatRM(p.uniformFee)}</td>
-                        <td className="py-2 px-3 text-slate-600">
-                          Age &ge; {p.minAge}{p.requireNonOku ? ', Non-OKU' : ', OKU disclosure'}
-                        </td>
-                      </tr>
-                    ))}
+                    {(sched.programmes as SkmProgrammeRule[]).map((p) => {
+                      const toggleKey = `${sched.id}:${p.code}`;
+                      return (
+                        <tr key={p.code} className={`border-b border-slate-100 ${p.isLegacy ? 'bg-slate-50/70' : ''}`}>
+                          <td className="py-2 px-3 font-mono font-semibold">{p.code}</td>
+                          <td className="py-2 px-3 text-slate-900">
+                            <span>{p.name}</span>
+                            {p.isLegacy && (
+                              <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-semibold">
+                                LEGACY / CLOSED
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-600">{p.nossCode}</td>
+                          <td className="py-2 px-3">{p.tahap}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">{formatRM(p.tuitionFee)}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{p.classroomMonths} + {p.liMonths} mos</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{formatRM(p.uniformFee)}</td>
+                          <td className="py-2 px-3 text-slate-600">
+                            Age &ge; {p.minAge}{p.requireNonOku ? ', Non-OKU' : ', OKU disclosure'}
+                          </td>
+                          <td className="py-2 px-3 text-center">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(p.isLegacy)}
+                                disabled={togglingLegacyKey === toggleKey}
+                                onChange={(e) => handleTogglePublishedLegacy(sched, p.code, e.target.checked)}
+                              />
+                              <span>{p.isLegacy ? 'Closed' : 'Active'}</span>
+                            </label>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

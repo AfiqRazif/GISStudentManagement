@@ -32,6 +32,7 @@ export const FeeLedgerModule: React.FC<FeeLedgerModuleProps> = ({
   onOpenPrintDoc,
 }) => {
   const [trackFilter, setTrackFilter] = useState<'ALL' | 'DIPLOMA' | 'SKM'>('ALL');
+  const [stagingFilter, setStagingFilter] = useState<'EXCLUDE_STAGING' | 'ALL' | 'STAGING_ONLY'>('EXCLUDE_STAGING');
   const [search, setSearch] = useState('');
   const [selectedTarget, setSelectedTarget] = useState<{ track: 'DIPLOMA' | 'SKM'; id: string } | null>(null);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
@@ -58,6 +59,8 @@ export const FeeLedgerModule: React.FC<FeeLedgerModuleProps> = ({
       fullName: s.fullName,
       programme: s.programmeCode,
       funding: s.fundingMode,
+      status: s.academicStatus,
+      isStaging: s.academicStatus === 'MIGRATION_STAGING',
       balances: s.balances,
       scholarshipAmount: s.scholarshipAmount,
       loanAmount: s.approvedLoanAmount,
@@ -69,11 +72,15 @@ export const FeeLedgerModule: React.FC<FeeLedgerModuleProps> = ({
       fullName: t.fullName,
       programme: t.programmeCode,
       funding: t.ptpkStatus,
+      status: t.trainingStatus,
+      isStaging: t.trainingStatus === 'MIGRATION_STAGING',
       balances: t.balances,
       scholarshipAmount: 0,
       loanAmount: t.approvedPtpkAmount,
     })),
   ].filter((r) => {
+    if (stagingFilter === 'EXCLUDE_STAGING' && r.isStaging) return false;
+    if (stagingFilter === 'STAGING_ONLY' && !r.isStaging) return false;
     if (trackFilter !== 'ALL' && r.track !== trackFilter) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
@@ -83,6 +90,17 @@ export const FeeLedgerModule: React.FC<FeeLedgerModuleProps> = ({
       r.programme.toLowerCase().includes(q)
     );
   });
+
+  const ledgerTotals = combinedRows.reduce(
+    (acc, r) => {
+      const calc = computeFeeLedgerBreakdown(r.balances, r.scholarshipAmount, r.loanAmount);
+      acc.totalPaid += calc.totalPaid;
+      acc.totalNetDue += calc.netBalanceDue;
+      acc.totalArrears += calc.totalExamArrears;
+      return acc;
+    },
+    { totalPaid: 0, totalNetDue: 0, totalArrears: 0 }
+  );
 
   const activeRow = selectedTarget
     ? combinedRows.find((r) => r.track === selectedTarget.track && r.docId === selectedTarget.id) || null
@@ -193,7 +211,7 @@ export const FeeLedgerModule: React.FC<FeeLedgerModuleProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
@@ -204,6 +222,15 @@ export const FeeLedgerModule: React.FC<FeeLedgerModuleProps> = ({
               className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded bg-white w-56"
             />
           </div>
+          <select
+            value={stagingFilter}
+            onChange={(e) => setStagingFilter(e.target.value as 'EXCLUDE_STAGING' | 'ALL' | 'STAGING_ONLY')}
+            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
+          >
+            <option value="EXCLUDE_STAGING">Exclude Migration Staging</option>
+            <option value="ALL">Include Migration Staging</option>
+            <option value="STAGING_ONLY">Migration Staging Only</option>
+          </select>
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
             {(['ALL', 'DIPLOMA', 'SKM'] as const).map((t) => (
               <button
@@ -217,6 +244,29 @@ export const FeeLedgerModule: React.FC<FeeLedgerModuleProps> = ({
                 {t}
               </button>
             ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="bg-white border border-slate-200 rounded-lg px-4 py-3">
+          <div className="text-[11px] text-slate-500">
+            Collected Fees ({combinedRows.length} {stagingFilter === 'EXCLUDE_STAGING' ? 'Active/Historical' : 'Filtered'})
+          </div>
+          <div className="text-base font-semibold font-mono text-emerald-700 tabular-nums mt-0.5">
+            {formatRM(ledgerTotals.totalPaid)}
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg px-4 py-3">
+          <div className="text-[11px] text-slate-500">Net Cash Receivable</div>
+          <div className="text-base font-semibold font-mono text-slate-900 tabular-nums mt-0.5">
+            {formatRM(ledgerTotals.totalNetDue)}
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg px-4 py-3">
+          <div className="text-[11px] text-slate-500">Total Fee &amp; Exam Arrears</div>
+          <div className="text-base font-semibold font-mono text-rose-700 tabular-nums mt-0.5">
+            {formatRM(ledgerTotals.totalArrears)}
           </div>
         </div>
       </div>
@@ -262,7 +312,14 @@ export const FeeLedgerModule: React.FC<FeeLedgerModuleProps> = ({
                       }`}
                     >
                       <td className="py-2.5 px-3 font-mono font-medium text-slate-900">{row.studentId}</td>
-                      <td className="py-2.5 px-3 font-medium text-slate-900">{row.fullName}</td>
+                      <td className="py-2.5 px-3 font-medium text-slate-900">
+                        <div>{row.fullName}</div>
+                        {row.isStaging && (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-100 border border-amber-300 text-amber-900">
+                            STAGING (INACTIVE)
+                          </span>
+                        )}
+                      </td>
                       <td className="py-2.5 px-3 text-slate-600">
                         {row.track} · {row.programme}
                       </td>

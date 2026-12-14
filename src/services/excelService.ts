@@ -19,6 +19,7 @@ import {
   canEditSkmIntakeOrContact,
 } from '../lib/rbac';
 import {
+  DiplomaAcademicStatus,
   DiplomaProgrammeRule,
   DiplomaStudent,
   FeeScheduleConfig,
@@ -26,6 +27,7 @@ import {
   SkmCohortBatch,
   SkmProgrammeRule,
   SkmTrainee,
+  SkmTrainingStatus,
   UserAccount,
   UserRole,
 } from '../types/gis';
@@ -143,6 +145,7 @@ export function exportCombinedUploadTemplate(
       'Home Address': '',
       'MySPIKE ID': '',
       'OKU Status': 'NO',
+      Status: '',
     },
     {
       'Track*': 'SKM',
@@ -167,6 +170,7 @@ export function exportCombinedUploadTemplate(
       'Home Address': '',
       'MySPIKE ID': '',
       'OKU Status': 'NO',
+      Status: '',
     },
   ];
 
@@ -184,34 +188,46 @@ export function exportCombinedUploadTemplate(
       'Entry Requirement': 'Delete or overwrite the 2 sample rows in Sheet 1 before production upload.',
     },
     {
-      Track: 'PROGRAMME MATCH',
-      Code: 'OPTIONAL / FUZZY',
-      'Short / Ref': 'AUTO-REVIEW',
+      Track: 'STATUS & STAGING',
+      Code: 'OPTIONAL',
+      'Short / Ref': 'STAGING SAFE',
       'Programme Name':
-        'Provide Programme Code and/or Programme Name (either or both may be blank or approximate). Exact codes/names assign directly. Fuzzy keywords (e.g. Automotif/Automotive, Culinary/Kulinari, Business/Perniagaan, Electrical/Elektrik, Welding/Kimpalan, Early Childhood/Kanak-Kanak, Pastry/Pastri, Tourism/Pelancongan) auto-assign and flag for review. Blank/unknown entries default to UNASSIGNED (RM 0 fees) until verified.',
-      'MQA / NOSS Code': 'Fuzzy/unverified rows set programmeNeedsReview=true',
+        'Optional Status column accepts: STAGING / INACTIVE / MIGRATION_STAGING, ACTIVE, ACTIVE_PRACTICAL, ACTIVE_LI, COMPLETE / COMPLETED, TRAINING_ENDED, QUIT, MIA. When "Import as Inactive / Migration Staging" is checked (recommended for legacy files), all imported rows save as MIGRATION_STAGING and do not affect Dashboard/BOD KPIs until promoted.',
+      'MQA / NOSS Code': 'Staging relaxes SPM credit, age, and OKU hard rejections',
+      Duration: 'Promote via Bulk Action Bar in Registry',
+      'Tuition Fee (RM)': '-',
+      'Uniform Fee (RM)': '-',
+      'Entry Requirement': 'Uncheck Staging mode only for live active intake uploads.',
+    },
+    {
+      Track: 'PROGRAMME & LEGACY',
+      Code: 'OPTIONAL / FUZZY',
+      'Short / Ref': 'PASS-THROUGH',
+      'Programme Name':
+        'Provide Programme Code and/or Programme Name. Exact active codes/names assign directly; fuzzy keywords auto-assign and flag Verify Programme. Legacy, closed, or renamed courses that do not match an active rule are preserved verbatim with RM 0 default fees and flagged for review instead of rejected.',
+      'MQA / NOSS Code': 'Blank entries default to UNASSIGNED (RM 0 fees)',
       Duration: 'Verify Programme badge shown in Registry',
-      'Tuition Fee (RM)': 'RM 0 if UNASSIGNED',
-      'Uniform Fee (RM)': 'RM 0 if UNASSIGNED',
-      'Entry Requirement': 'Confirming programme in Edit Modal clears the review flag.',
+      'Tuition Fee (RM)': 'RM 0 if Legacy/Unassigned',
+      'Uniform Fee (RM)': 'RM 0 if Legacy/Unassigned',
+      'Entry Requirement': 'Use Bulk Map Programme or Edit Modal to link or confirm.',
     },
     {
       Track: 'OPTIONAL DEFAULTS',
-      Code: '14 COLUMNS',
+      Code: '15 COLUMNS',
       'Short / Ref': 'MAY BE BLANK',
       'Programme Name':
         'Missing phone numbers, Guardian Name/NRIC, Home Address, Email, or MySPIKE ID import cleanly (default "") and appear in Profiles Flagged for Review / Follow-Up. Other defaults: Suffix (/31), Funding (PTPTN/PTPK), SPM Credits / Qual (3 for Diploma / SPM for SKM), Nationality (Malaysian), Race (Melayu), Religion (Islam), OKU Status (NO).',
       'MQA / NOSS Code': 'Supported Funding: PTPTN, PTPK, CASH_FULL, CASH_INSTALLMENT',
-      Duration: 'Diploma requires SPM Credits >= 3 if explicitly provided',
+      Duration: 'Diploma requires SPM Credits >= 3 in live intake',
       'Tuition Fee (RM)': '-',
       'Uniform Fee (RM)': '-',
-      'Entry Requirement': 'SKM S2 & S6 require Age >= 16 & Non-OKU; other SKM require Age >= 15',
+      'Entry Requirement': 'SKM S2 & S6 require Age >= 16 & Non-OKU; other SKM require Age >= 15 in live intake',
     },
     ...effectiveDip.map((d) => ({
       Track: 'DIPLOMA',
       Code: d.code,
       'Short / Ref': d.shortCode,
-      'Programme Name': d.name,
+      'Programme Name': d.isLegacy ? `${d.name} [LEGACY / CLOSED]` : d.name,
       'MQA / NOSS Code': d.mqaCode,
       Duration: `${d.semesters} Semesters`,
       'Tuition Fee (RM)': d.promoTuition,
@@ -222,7 +238,7 @@ export function exportCombinedUploadTemplate(
       Track: 'SKM',
       Code: s.code,
       'Short / Ref': `Tahap ${s.tahap}`,
-      'Programme Name': s.name,
+      'Programme Name': s.isLegacy ? `${s.name} [LEGACY / CLOSED]` : s.name,
       'MQA / NOSS Code': s.nossCode,
       Duration: `${s.classroomMonths} + ${s.liMonths} Months`,
       'Tuition Fee (RM)': s.tuitionFee,
@@ -256,6 +272,7 @@ export function exportCombinedUploadTemplate(
     { wch: 30 }, // Home Address
     { wch: 14 }, // MySPIKE ID
     { wch: 11 }, // OKU Status
+    { wch: 18 }, // Status
   ];
   const wsGuide = XLSX.utils.json_to_sheet(guideRows);
   wsGuide['!cols'] = [
@@ -340,6 +357,7 @@ export interface CombinedUploadOptions {
   actorRole?: UserRole;
   existingDiplomaIds?: Set<string>;
   existingSkmIds?: Set<string>;
+  importAsStaging?: boolean;
 }
 
 function buildRawProgrammeDisplay(rawCode: string, rawName: string): string {
@@ -422,19 +440,20 @@ export function matchDiplomaProgramme(
   rawName: string,
   dipProgrammes: DiplomaProgrammeRule[]
 ): { prog: DiplomaProgrammeRule | null; needsReview: boolean; reviewNote: string } {
+  const activeProgrammes = dipProgrammes.filter((p) => !p.isLegacy);
   const codeLower = rawCode.trim().toLowerCase();
   const nameLower = rawName.trim().toLowerCase();
   const rawDisplay = buildRawProgrammeLabelSafe(rawCode, rawName);
 
   if (codeLower) {
-    const exactCode = dipProgrammes.find(
+    const exactCode = activeProgrammes.find(
       (p) => p.shortCode.toLowerCase() === codeLower || p.code.toLowerCase() === codeLower
     );
     if (exactCode) return { prog: exactCode, needsReview: false, reviewNote: '' };
   }
 
   if (nameLower) {
-    const exactName = dipProgrammes.find(
+    const exactName = activeProgrammes.find(
       (p) =>
         p.name.toLowerCase() === nameLower ||
         p.shortCode.toLowerCase() === nameLower ||
@@ -454,7 +473,7 @@ export function matchDiplomaProgramme(
 
   for (const rule of DIPLOMA_FUZZY_KEYWORDS) {
     if (rule.keywords.some((kw) => haystack.includes(kw))) {
-      const matched = dipProgrammes.find((p) => p.code.toUpperCase() === rule.code.toUpperCase());
+      const matched = activeProgrammes.find((p) => p.code.toUpperCase() === rule.code.toUpperCase());
       if (matched) {
         return {
           prog: matched,
@@ -469,7 +488,7 @@ export function matchDiplomaProgramme(
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 4 && !GENERIC_TOKENS.has(t));
   if (tokens.length > 0) {
-    const tokenMatch = dipProgrammes.find((p) => {
+    const tokenMatch = activeProgrammes.find((p) => {
       const pText = `${p.shortCode} ${p.name}`.toLowerCase();
       return tokens.some((t) => pText.includes(t));
     });
@@ -485,7 +504,7 @@ export function matchDiplomaProgramme(
   return {
     prog: null,
     needsReview: true,
-    reviewNote: `Unverified/blank programme: ${rawDisplay}`.slice(0, 300),
+    reviewNote: `Legacy/unmapped course: ${rawDisplay}`.slice(0, 300),
   };
 }
 
@@ -494,17 +513,18 @@ export function matchSkmProgramme(
   rawName: string,
   skmProgrammes: SkmProgrammeRule[]
 ): { prog: SkmProgrammeRule | null; needsReview: boolean; reviewNote: string } {
+  const activeProgrammes = skmProgrammes.filter((p) => !p.isLegacy);
   const codeLower = rawCode.trim().toLowerCase();
   const nameLower = rawName.trim().toLowerCase();
   const rawDisplay = buildRawProgrammeLabelSafe(rawCode, rawName);
 
   if (codeLower) {
-    const exactCode = skmProgrammes.find((p) => p.code.toLowerCase() === codeLower);
+    const exactCode = activeProgrammes.find((p) => p.code.toLowerCase() === codeLower);
     if (exactCode) return { prog: exactCode, needsReview: false, reviewNote: '' };
   }
 
   if (nameLower) {
-    const exactName = skmProgrammes.find(
+    const exactName = activeProgrammes.find(
       (p) => p.name.toLowerCase() === nameLower || p.code.toLowerCase() === nameLower
     );
     if (exactName) return { prog: exactName, needsReview: false, reviewNote: '' };
@@ -521,7 +541,7 @@ export function matchSkmProgramme(
 
   for (const rule of SKM_FUZZY_KEYWORDS) {
     if (rule.keywords.some((kw) => haystack.includes(kw))) {
-      const matched = skmProgrammes.find((p) => p.code.toLowerCase() === rule.code.toLowerCase());
+      const matched = activeProgrammes.find((p) => p.code.toLowerCase() === rule.code.toLowerCase());
       if (matched) {
         return {
           prog: matched,
@@ -536,7 +556,7 @@ export function matchSkmProgramme(
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 4 && !GENERIC_TOKENS.has(t));
   if (tokens.length > 0) {
-    const tokenMatch = skmProgrammes.find((p) => {
+    const tokenMatch = activeProgrammes.find((p) => {
       const pText = `${p.code} ${p.name}`.toLowerCase();
       return tokens.some((t) => pText.includes(t));
     });
@@ -552,12 +572,57 @@ export function matchSkmProgramme(
   return {
     prog: null,
     needsReview: true,
-    reviewNote: `Unverified/blank programme: ${rawDisplay}`.slice(0, 300),
+    reviewNote: `Legacy/unmapped course: ${rawDisplay}`.slice(0, 300),
   };
 }
 
 function buildRawProgrammeLabelSafe(rawCode: string, rawName: string): string {
   return buildRawProgrammeDisplay(rawCode.trim(), rawName.trim());
+}
+
+function resolveDiplomaStatusFromUpload(
+  rawStatus: string,
+  importAsStaging: boolean
+): DiplomaAcademicStatus {
+  const up = rawStatus.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (importAsStaging || up === 'STAGING' || up === 'INACTIVE' || up === 'MIGRATION_STAGING') {
+    return 'MIGRATION_STAGING';
+  }
+  if (!up || up === 'ACTIVE' || up === 'ACTIVE_GIS') return 'ACTIVE_GIS';
+  if (up === 'ACTIVE_PRACTICAL' || up === 'PRACTICAL' || up === 'LI' || up === 'ACTIVE_LI') {
+    return 'ACTIVE_PRACTICAL';
+  }
+  if (up === 'COMPLETED_PRACTICAL') return 'COMPLETED_PRACTICAL';
+  if (up === 'DEFERRED' || up === 'DEFER') return 'DEFERRED';
+  if (up === 'ITQ') return 'ITQ';
+  if (up === 'QUIT') return 'QUIT';
+  if (up === 'MIA') return 'MIA';
+  if (up === 'COMPLETE' || up === 'COMPLETED' || up === 'TRAINING_ENDED' || up === 'GRADUATED') {
+    return 'COMPLETED';
+  }
+  return 'ACTIVE_GIS';
+}
+
+function resolveSkmStatusFromUpload(
+  rawStatus: string,
+  importAsStaging: boolean
+): SkmTrainingStatus {
+  const up = rawStatus.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (importAsStaging || up === 'STAGING' || up === 'INACTIVE' || up === 'MIGRATION_STAGING') {
+    return 'MIGRATION_STAGING';
+  }
+  if (!up || up === 'ACTIVE' || up === 'ACTIVE_GIS') return 'ACTIVE_GIS';
+  if (up === 'ACTIVE_LI' || up === 'ACTIVE_PRACTICAL' || up === 'LI' || up === 'PRACTICAL') {
+    return 'ACTIVE_LI';
+  }
+  if (up === 'TRAINING_ENDED' || up === 'ENDED') return 'TRAINING_ENDED';
+  if (up === 'COMPLETE' || up === 'COMPLETED' || up === 'GRADUATED') return 'COMPLETE';
+  if (up === 'MIA') return 'MIA';
+  if (up === 'MC') return 'MC';
+  if (up === 'ITQ') return 'ITQ';
+  if (up === 'QUIT') return 'QUIT';
+  if (up === 'FAILED_REPEAT' || up === 'REPEAT') return 'FAILED_REPEAT';
+  return 'ACTIVE_GIS';
 }
 
 export async function parseAndRouteCombinedUpload(
@@ -566,7 +631,7 @@ export async function parseAndRouteCombinedUpload(
   skmSchedule: FeeScheduleConfig | undefined,
   options: CombinedUploadOptions
 ): Promise<CombinedUploadResult> {
-  const { actorUid, actorRole, existingDiplomaIds, existingSkmIds } = options;
+  const { actorUid, actorRole, existingDiplomaIds, existingSkmIds, importAsStaging = false } = options;
 
   const dipProgrammes =
     (dipSchedule?.programmes as DiplomaProgrammeRule[] | undefined)?.length
@@ -679,6 +744,9 @@ export async function parseAndRouteCombinedUpload(
     const guardianNric = normalizeNricInput(getCell(r, ['Guardian NRIC'])).slice(0, 40);
     const okuRaw =
       String(getCell(r, ['OKU Status']) || 'NO').trim().toUpperCase() === 'YES' ? 'YES' : 'NO';
+    const rawStatus = String(
+      getCell(r, ['Status', 'Academic Status', 'Training Status', 'status', 'academicStatus', 'trainingStatus'])
+    ).trim();
 
     if (trackRaw === 'DIPLOMA') {
       if (actorRole && !canEditDiplomaIntakeOrContact(actorRole)) {
@@ -702,23 +770,47 @@ export async function parseAndRouteCombinedUpload(
 
       const dipMatch = matchDiplomaProgramme(pCode, pName, dipProgrammes);
       const prog = dipMatch.prog;
+      const hasRawProg = Boolean(pCode || pName);
+      let dipNeedsReview = dipMatch.needsReview;
+      let dipReviewNote = dipMatch.reviewNote;
 
       const rawSpmCell = getCell(r, ['SPM Credits / Qual', 'SPM Credits']);
-      const spmCredits =
+      const parsedSpm =
         String(rawSpmCell).trim() === ''
           ? 3
           : Number.isFinite(Number(rawSpmCell))
             ? Math.floor(Number(rawSpmCell))
             : -1;
       const minRequiredCredits = prog ? prog.minSpmCredits || 3 : 3;
-      if (spmCredits < minRequiredCredits || spmCredits > 20) {
-        skippedRows.push({
-          rowNumber,
-          studentId: sid,
-          reason: `Diploma requires >= ${minRequiredCredits} SPM credits (received: ${String(rawSpmCell)}).`,
-        });
-        continue;
+      let spmCredits = parsedSpm;
+
+      if (!importAsStaging) {
+        if (parsedSpm < minRequiredCredits || parsedSpm > 20) {
+          skippedRows.push({
+            rowNumber,
+            studentId: sid,
+            reason: `Diploma requires >= ${minRequiredCredits} SPM credits (received: ${String(rawSpmCell)}).`,
+          });
+          continue;
+        }
+      } else if (parsedSpm < minRequiredCredits || parsedSpm > 20) {
+        spmCredits = parsedSpm < 0 ? 0 : Math.min(20, parsedSpm);
+        dipNeedsReview = true;
+        const spmWarn = `SPM credits (${String(rawSpmCell) || 'blank'}) below ${minRequiredCredits}`;
+        dipReviewNote = dipReviewNote ? `${dipReviewNote} · ${spmWarn}`.slice(0, 300) : spmWarn;
       }
+
+      const resolvedDipCode = prog
+        ? prog.shortCode
+        : hasRawProg
+          ? (pCode || 'LEGACY').slice(0, 40)
+          : 'UNASSIGNED';
+      const resolvedDipName = prog
+        ? prog.name
+        : hasRawProg
+          ? (pName || pCode).slice(0, 160)
+          : 'UNASSIGNED (PENDING VERIFICATION)';
+      const resolvedDipMqa = prog ? prog.mqaCode : hasRawProg ? 'LEGACY' : 'PENDING';
 
       const expectedEndDate = prog
         ? addMonthsISO(regDate, (prog.semesters || 9) * 4) || regDate
@@ -748,16 +840,16 @@ export async function parseAndRouteCombinedUpload(
         email,
         homeAddress,
         spmCredits,
-        programmeCode: prog ? prog.shortCode : 'UNASSIGNED',
-        programmeName: prog ? prog.name : 'UNASSIGNED (PENDING VERIFICATION)',
-        mqaCode: prog ? prog.mqaCode : 'PENDING',
-        programmeNeedsReview: dipMatch.needsReview,
-        programmeReviewNote: dipMatch.reviewNote,
+        programmeCode: resolvedDipCode,
+        programmeName: resolvedDipName,
+        mqaCode: resolvedDipMqa,
+        programmeNeedsReview: dipNeedsReview,
+        programmeReviewNote: dipReviewNote,
         intakeSession: intakeSession.slice(0, 40),
         dateStart: regDate,
         expectedEndDate,
         currentPart: 1,
-        academicStatus: 'ACTIVE_GIS',
+        academicStatus: resolveDiplomaStatusFromUpload(rawStatus, importAsStaging),
         eiptsSyncStatus: 'PENDING_QUARTERLY_UPDATE',
         feeScheduleVersion: dipVersion,
         guardian: {
@@ -836,31 +928,44 @@ export async function parseAndRouteCombinedUpload(
 
       const skmMatch = matchSkmProgramme(pCode, pName, skmProgrammes);
       const prog = skmMatch.prog;
+      const hasRawProg = Boolean(pCode || pName);
+      let skmNeedsReview = skmMatch.needsReview;
+      let skmReviewNote = skmMatch.reviewNote;
 
       const dob = inferDobFromNric(nric);
       const age = computeAge(dob, nric);
       const minAge = prog ? prog.minAge ?? 15 : 15;
       if (age > 0 && age < minAge) {
-        skippedRows.push({
-          rowNumber,
-          studentId: sid,
-          reason: `${prog ? prog.code : 'SKM'} requires minimum age >= ${minAge} (inferred age from NRIC: ${age}).`,
-        });
-        continue;
+        if (!importAsStaging) {
+          skippedRows.push({
+            rowNumber,
+            studentId: sid,
+            reason: `${prog ? prog.code : 'SKM'} requires minimum age >= ${minAge} (inferred age from NRIC: ${age}).`,
+          });
+          continue;
+        }
+        skmNeedsReview = true;
+        const ageWarn = `Age ${age} below ${minAge}`;
+        skmReviewNote = skmReviewNote ? `${skmReviewNote} · ${ageWarn}`.slice(0, 300) : ageWarn;
       }
 
       if (prog?.requireNonOku && okuRaw === 'YES') {
-        skippedRows.push({
-          rowNumber,
-          studentId: sid,
-          reason: `${prog.code} (${prog.name}) strictly requires Non-OKU eligibility.`,
-        });
-        continue;
+        if (!importAsStaging) {
+          skippedRows.push({
+            rowNumber,
+            studentId: sid,
+            reason: `${prog.code} (${prog.name}) strictly requires Non-OKU eligibility.`,
+          });
+          continue;
+        }
+        skmNeedsReview = true;
+        const okuWarn = `OKU=YES disclosed for ${prog.code}`;
+        skmReviewNote = skmReviewNote ? `${skmReviewNote} · ${okuWarn}`.slice(0, 300) : okuWarn;
       }
 
       const parsedYear = Number(regDate.slice(0, 4));
       const intakeYear =
-        Number.isFinite(parsedYear) && parsedYear >= 2020 && parsedYear <= 2040
+        Number.isFinite(parsedYear) && parsedYear >= 2000 && parsedYear <= 2040
           ? parsedYear
           : new Date().getFullYear();
 
@@ -876,6 +981,19 @@ export async function parseAndRouteCombinedUpload(
       const batchNumber = intakeSession.slice(0, 40) || '7th Batch';
       const academicQual =
         String(getCell(r, ['SPM Credits / Qual', 'Academic Qual']) || 'SPM').trim().slice(0, 120) || 'SPM';
+
+      const resolvedSkmCode = prog
+        ? prog.code
+        : hasRawProg
+          ? (pCode || 'LEGACY').slice(0, 40)
+          : 'UNASSIGNED';
+      const resolvedSkmName = prog
+        ? prog.name
+        : hasRawProg
+          ? (pName || pCode).slice(0, 160)
+          : 'UNASSIGNED (PENDING VERIFICATION)';
+      const resolvedSkmNoss = prog ? prog.nossCode : hasRawProg ? 'LEGACY' : 'PENDING';
+      const resolvedSkmTahap = prog ? prog.tahap : hasRawProg ? 'LEGACY' : 'PENDING';
 
       const newSkm: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
         id: docId,
@@ -893,12 +1011,12 @@ export async function parseAndRouteCombinedUpload(
         phone,
         email,
         homeAddress,
-        programmeCode: prog ? prog.code : 'UNASSIGNED',
-        programmeName: prog ? prog.name : 'UNASSIGNED (PENDING VERIFICATION)',
-        nossCode: prog ? prog.nossCode : 'PENDING',
-        tahap: prog ? prog.tahap : 'PENDING',
-        programmeNeedsReview: skmMatch.needsReview,
-        programmeReviewNote: skmMatch.reviewNote,
+        programmeCode: resolvedSkmCode,
+        programmeName: resolvedSkmName,
+        nossCode: resolvedSkmNoss,
+        tahap: resolvedSkmTahap,
+        programmeNeedsReview: skmNeedsReview,
+        programmeReviewNote: skmReviewNote,
         intakeYear,
         batchNumber,
         classroomMonths: prog ? prog.classroomMonths : 0,
@@ -912,7 +1030,7 @@ export async function parseAndRouteCombinedUpload(
         hostCompany: { name: '', address: '', supervisor: '', phone: '' },
         ptpkStatus,
         approvedPtpkAmount: prog && ptpkStatus === 'PTPK' ? prog.tuitionFee : 0,
-        trainingStatus: 'ACTIVE_GIS',
+        trainingStatus: resolveSkmStatusFromUpload(rawStatus, importAsStaging),
         feeScheduleVersion: skmVersion,
         guardian: {
           name: guardianName,

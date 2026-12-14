@@ -121,6 +121,7 @@ export interface DiplomaProgrammeRule {
   semesters: number;
   uniformFee: number;
   minSpmCredits: number;
+  isLegacy?: boolean;
 }
 
 export interface SkmProgrammeRule {
@@ -134,6 +135,7 @@ export interface SkmProgrammeRule {
   uniformFee: number;
   minAge: number;
   requireNonOku: boolean;
+  isLegacy?: boolean;
 }
 
 export interface FeeScheduleConfig {
@@ -265,6 +267,7 @@ export interface DiplomaSubjectEnrollment {
 }
 
 export type DiplomaAcademicStatus =
+  | 'MIGRATION_STAGING'
   | 'ACTIVE_GIS'
   | 'ACTIVE_PRACTICAL'
   | 'COMPLETED_PRACTICAL'
@@ -332,6 +335,7 @@ export interface SkmCompetencyModule {
 }
 
 export type SkmTrainingStatus =
+  | 'MIGRATION_STAGING'
   | 'ACTIVE_GIS'
   | 'ACTIVE_LI'
   | 'TRAINING_ENDED'

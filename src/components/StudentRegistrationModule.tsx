@@ -117,6 +117,10 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
     (activeSkmFee?.programmes as SkmProgrammeRule[] | undefined)?.length
       ? (activeSkmFee?.programmes as SkmProgrammeRule[])
       : SKM_PROGRAMMES_SEED;
+  const activeDipProgrammes = dipProgrammes.filter((p) => !p.isLegacy);
+  const activeSkmProgrammes = skmProgrammes.filter((p) => !p.isLegacy);
+  const singleDipOptions = activeDipProgrammes.length > 0 ? activeDipProgrammes : dipProgrammes;
+  const singleSkmOptions = activeSkmProgrammes.length > 0 ? activeSkmProgrammes : skmProgrammes;
 
   const dipRegFee = activeDipFee?.registrationFee ?? 2000;
   const dipIncentiveName = activeDipFee?.incentiveName || 'Biasiswa Sara Hidup';
@@ -175,7 +179,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
   const [guardianAddress, setGuardianAddress] = useState('');
 
   // Diploma-Specific State
-  const [dipProgCode, setDipProgCode] = useState(dipProgrammes[0]?.shortCode || 'DBA');
+  const [dipProgCode, setDipProgCode] = useState(singleDipOptions[0]?.shortCode || 'DBA');
   const [idSuffix, setIdSuffix] = useState('/31');
   const [intakeSession, setIntakeSession] = useState('APRIL 2026');
   const [dipDateStart, setDipDateStart] = useState('2026-04-20');
@@ -184,7 +188,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
   const [approvedLoanAmount, setApprovedLoanAmount] = useState<number>(0);
 
   // SKM-Specific State
-  const [skmProgCode, setSkmProgCode] = useState(skmProgrammes[0]?.code || 'S1');
+  const [skmProgCode, setSkmProgCode] = useState(singleSkmOptions[0]?.code || 'S1');
   const [batchNumber, setBatchNumber] = useState(() => skmBatches[0]?.batchLabel || 'Batch 1');
   const [customSkmBatch, setCustomSkmBatch] = useState(false);
   const [assignedPpUid, setAssignedPpUid] = useState(() => skmBatches[0]?.leadPpUid || '');
@@ -208,6 +212,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
 
   // Bulk Upload & Masterlist Merge State
   const [bulkMode, setBulkMode] = useState<'CREATE_NEW' | 'MERGE_MASTERLIST'>('CREATE_NEW');
+  const [importAsStaging, setImportAsStaging] = useState(true);
   const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [uploadingBulk, setUploadingBulk] = useState(false);
   const [bulkResult, setBulkResult] = useState<CombinedUploadResult | null>(null);
@@ -216,9 +221,9 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
   const [bulkError, setBulkError] = useState('');
 
   const selectedDipProg =
-    dipProgrammes.find((p) => p.shortCode === dipProgCode) || dipProgrammes[0];
+    singleDipOptions.find((p) => p.shortCode === dipProgCode) || singleDipOptions[0];
   const selectedSkmProg =
-    skmProgrammes.find((p) => p.code === skmProgCode) || skmProgrammes[0];
+    singleSkmOptions.find((p) => p.code === skmProgCode) || singleSkmOptions[0];
 
   const computedLiStart = addMonthsISO(skmDateStart, selectedSkmProg?.classroomMonths ?? 0);
   const computedSkmEnd = addMonthsISO(
@@ -705,6 +710,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
         actorRole: currentUser.role,
         existingDiplomaIds: new Set(diplomaStudents.map((s) => s.id)),
         existingSkmIds: new Set(skmTrainees.map((t) => t.id)),
+        importAsStaging,
       });
 
       if (result.diplomaImported + result.skmImported > 0) {
@@ -715,7 +721,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
           action: 'BULK_COMBINED_IMPORT',
           targetCollection: 'students_diploma,students_skm',
           targetId: file.name.slice(0, 120),
-          summary: `Combined upload "${file.name}": ${result.diplomaImported} Diploma, ${result.skmImported} SKM imported (${result.skippedRows.length} skipped).`,
+          summary: `Combined upload "${file.name}": ${result.diplomaImported} Diploma, ${result.skmImported} SKM imported${importAsStaging ? ' as MIGRATION_STAGING' : ''} (${result.skippedRows.length} skipped).`,
         });
         await onRefresh();
       }
@@ -1024,7 +1030,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                         onChange={(e) => setDipProgCode(e.target.value)}
                         className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
                       >
-                        {dipProgrammes.map((p) => (
+                        {singleDipOptions.map((p) => (
                           <option key={p.shortCode} value={p.shortCode}>
                             {p.code} ({p.shortCode}) — {p.name}
                           </option>
@@ -1087,7 +1093,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                         onChange={(e) => setSkmProgCode(e.target.value)}
                         className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
                       >
-                        {skmProgrammes.map((p) => (
+                        {singleSkmOptions.map((p) => (
                           <option key={p.code} value={p.code}>
                             {p.code} — {p.name} ({p.classroomMonths}+{p.liMonths} mos)
                           </option>
@@ -1618,10 +1624,10 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                     Track*, Student ID*, Full Name*, NRIC / Passport*, Intake / Session*, Registration Date* (YYYY-MM-DD).
                   </div>
                   <div>
-                    <strong className="text-slate-900">Optional &amp; Fuzzy Programme Matching:</strong> Provide Programme Code and/or Programme Name. Exact codes/names assign directly; approximate names (e.g. Automotif, Culinary, Business, Electrical, Welding) auto-assign with a <span className="font-mono">Verify Programme</span> flag; blank/unknown entries default to <span className="font-mono">UNASSIGNED</span> (RM 0 fees).
+                    <strong className="text-slate-900">Legacy / Closed Courses &amp; Fuzzy Matching:</strong> Provide Programme Code and/or Programme Name. Active codes/names assign directly; approximate names auto-assign with a <span className="font-mono">Verify Programme</span> flag; legacy/closed or renamed courses that do not match an active rule are preserved verbatim with <span className="font-mono">RM 0</span> default fees for review instead of rejected. Blank entries default to <span className="font-mono">UNASSIGNED</span>.
                   </div>
                   <div>
-                    <strong className="text-slate-900">Migration-Friendly Contacts:</strong> Empty Phone, Guardian Name/Phone/NRIC, Home Address, or MySPIKE ID import cleanly without skipping and appear in the follow-up table below.
+                    <strong className="text-slate-900">Optional Status Column &amp; Migration-Friendly Contacts:</strong> Supports optional <span className="font-mono">Status</span> (<span className="font-mono">STAGING</span>, <span className="font-mono">ACTIVE</span>, <span className="font-mono">COMPLETE</span>, <span className="font-mono">TRAINING_ENDED</span>, <span className="font-mono">QUIT</span>). Empty Phone, Guardian, Address, or MySPIKE ID import cleanly without skipping.
                   </div>
                 </div>
                 <button
@@ -1639,12 +1645,27 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900">Step 2: Upload &amp; Auto-Route Mixed Spreadsheet</h2>
                     <p className="text-xs text-slate-600 mt-1">
-                      Rows are rejected only if any of the 6 compulsory fields is blank or eligibility/duplicate checks fail, then routed cleanly into{' '}
-                      <span className="font-mono">students_diploma</span> and <span className="font-mono">students_skm</span>.
+                      Rows are routed cleanly into <span className="font-mono">students_diploma</span> and{' '}
+                      <span className="font-mono">students_skm</span>. Staging imports relax SPM credit, age, and OKU hard rejections so historical sheets load cleanly.
                     </p>
                   </div>
                   <Upload className="w-5 h-5 text-slate-700 shrink-0" />
                 </div>
+
+                <label className="flex items-start gap-2.5 text-xs font-medium text-slate-900 bg-amber-50/70 border border-amber-200 rounded-md px-3 py-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={importAsStaging}
+                    onChange={(e) => setImportAsStaging(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Import as Inactive / Migration Staging (do not affect Dashboard KPIs until activated)
+                    <span className="block text-[11px] font-normal text-slate-600 mt-0.5">
+                      Saves imported records with <span className="font-mono">MIGRATION_STAGING</span> status so you can verify programmes and promote or mark historical cohorts in bulk before they count toward active totals.
+                    </span>
+                  </span>
+                </label>
 
                 <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-lg p-6 text-center hover:bg-slate-50 cursor-pointer">
                   <Upload className="w-6 h-6 text-slate-500 mb-2" />
@@ -1656,7 +1677,7 @@ export const StudentRegistrationModule: React.FC<StudentRegistrationModuleProps>
                   <span className="text-[11px] text-slate-500 mt-1">
                     Permitted tracks for your role: {canRegisterDiploma ? 'DIPLOMA' : ''}
                     {canRegisterDiploma && canRegisterSkm ? ' + ' : ''}
-                    {canRegisterSkm ? 'SKM' : ''}
+                    {canRegisterSkm ? 'SKM' : ''} · Mode: {importAsStaging ? 'Migration Staging (Inactive)' : 'Direct Status / Active'}
                   </span>
                   <input
                     type="file"

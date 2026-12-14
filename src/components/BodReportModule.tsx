@@ -80,12 +80,18 @@ export const BodReportModule: React.FC<BodReportModuleProps> = ({
   const [asAtDate, setAsAtDate] = useState<string>(new Date().toISOString().slice(0, 10));
 
   const dipFiltered = useMemo(
-    () => diplomaStudents.filter((s) => !s.dateStart || s.dateStart <= asAtDate),
+    () =>
+      diplomaStudents.filter(
+        (s) => s.academicStatus !== 'MIGRATION_STAGING' && (!s.dateStart || s.dateStart <= asAtDate)
+      ),
     [diplomaStudents, asAtDate]
   );
 
   const skmFiltered = useMemo(
-    () => skmTrainees.filter((t) => !t.dateStart || t.dateStart <= asAtDate),
+    () =>
+      skmTrainees.filter(
+        (t) => t.trainingStatus !== 'MIGRATION_STAGING' && (!t.dateStart || t.dateStart <= asAtDate)
+      ),
     [skmTrainees, asAtDate]
   );
 

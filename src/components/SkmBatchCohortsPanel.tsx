@@ -52,6 +52,7 @@ export function countBatchEnrolled(
     (t) =>
       t.id !== excludeTraineeId &&
       t.trainingStatus !== 'QUIT' &&
+      t.trainingStatus !== 'MIGRATION_STAGING' &&
       t.batchNumber.trim().toLowerCase() === norm
   ).length;
 }

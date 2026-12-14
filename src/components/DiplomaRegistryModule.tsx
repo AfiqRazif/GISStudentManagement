@@ -12,7 +12,13 @@ import {
 } from '../lib/rbac';
 import { ExtractedStudentDocData } from '../services/documentExtractService';
 import { exportDiplomaEiptsExcel } from '../services/excelService';
-import { deleteDiplomaStudent, logAuditAction, upsertDiplomaStudent } from '../services/firestoreService';
+import {
+  bulkDeleteDiplomaStudents,
+  bulkUpdateDiplomaStudents,
+  deleteDiplomaStudent,
+  logAuditAction,
+  upsertDiplomaStudent,
+} from '../services/firestoreService';
 import {
   DiplomaAcademicStatus,
   DiplomaProgrammeRule,
@@ -35,6 +41,7 @@ interface DiplomaRegistryModuleProps {
 }
 
 const STATUS_OPTIONS: DiplomaAcademicStatus[] = [
+  'MIGRATION_STAGING',
   'ACTIVE_GIS',
   'ACTIVE_PRACTICAL',
   'COMPLETED_PRACTICAL',
@@ -44,6 +51,8 @@ const STATUS_OPTIONS: DiplomaAcademicStatus[] = [
   'MIA',
   'COMPLETED',
 ];
+
+type DiplomaQuickTab = 'ALL' | 'ACTIVE' | 'STAGING' | 'COMPLETED' | 'QUIT_MIA';
 
 export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   currentUser,
@@ -55,9 +64,18 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   onConsumeInitialEdit,
 }) => {
   const [search, setSearch] = useState('');
+  const [quickTab, setQuickTab] = useState<DiplomaQuickTab>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [programmeFilter, setProgrammeFilter] = useState<string>('ALL');
   const [actionNeededOnly, setActionNeededOnly] = useState(false);
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkStatus, setBulkStatus] = useState<DiplomaAcademicStatus>('ACTIVE_GIS');
+  const [bulkProgrammeCode, setBulkProgrammeCode] = useState<string>('');
+  const [bulkIntakeSession, setBulkIntakeSession] = useState<string>('');
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [applyingBulk, setApplyingBulk] = useState(false);
+
   const [editing, setEditing] = useState<Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> | null>(null);
   const [isNewRecord, setIsNewRecord] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -79,15 +97,56 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   }, [initialEditDocId, students, onConsumeInitialEdit]);
 
   const programmes = (activeFeeSchedule?.programmes as DiplomaProgrammeRule[] | undefined) || DIPLOMA_PROGRAMMES_SEED;
+  const activeProgrammes = programmes.filter((p) => !p.isLegacy);
   const regFeeDefault = activeFeeSchedule?.registrationFee ?? 2000;
   const incentiveNameDefault = activeFeeSchedule?.incentiveName || 'Biasiswa Sara Hidup';
   const incentiveAmountDefault = activeFeeSchedule?.incentiveAmount ?? 4000;
   const scheduleVer = activeFeeSchedule?.versionCode || 'GIS/SY/V-OCT25';
+  const canBulkManage = canEditDiplomaCore(currentUser.role);
+
+  const extraProgrammeCodes = Array.from(
+    new Set(
+      students
+        .map((s) => s.programmeCode)
+        .filter(
+          (code) =>
+            code &&
+            code !== 'UNASSIGNED' &&
+            !programmes.some((p) => p.shortCode === code)
+        )
+    )
+  );
 
   const actionNeededCount = students.filter((s) => isProfileActionNeeded(s)).length;
   const hasUnassigned = students.some((s) => s.programmeCode === 'UNASSIGNED');
 
+  const countActive = students.filter((s) =>
+    ['ACTIVE_GIS', 'ACTIVE_PRACTICAL', 'COMPLETED_PRACTICAL', 'DEFERRED', 'ITQ'].includes(
+      s.academicStatus
+    )
+  ).length;
+  const countStaging = students.filter((s) => s.academicStatus === 'MIGRATION_STAGING').length;
+  const countCompleted = students.filter((s) => s.academicStatus === 'COMPLETED').length;
+  const countQuitMia = students.filter(
+    (s) => s.academicStatus === 'QUIT' || s.academicStatus === 'MIA'
+  ).length;
+
   const filtered = students.filter((s) => {
+    if (quickTab === 'ACTIVE') {
+      if (
+        !['ACTIVE_GIS', 'ACTIVE_PRACTICAL', 'COMPLETED_PRACTICAL', 'DEFERRED', 'ITQ'].includes(
+          s.academicStatus
+        )
+      ) {
+        return false;
+      }
+    } else if (quickTab === 'STAGING') {
+      if (s.academicStatus !== 'MIGRATION_STAGING') return false;
+    } else if (quickTab === 'COMPLETED') {
+      if (s.academicStatus !== 'COMPLETED') return false;
+    } else if (quickTab === 'QUIT_MIA') {
+      if (s.academicStatus !== 'QUIT' && s.academicStatus !== 'MIA') return false;
+    }
     if (statusFilter !== 'ALL' && s.academicStatus !== statusFilter) return false;
     if (programmeFilter !== 'ALL' && s.programmeCode !== programmeFilter) return false;
     if (actionNeededOnly && !isProfileActionNeeded(s)) return false;
@@ -247,6 +306,139 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
     }
   };
 
+  const handleToggleSelectAll = (checked: boolean) => {
+    setConfirmBulkDelete(false);
+    if (checked) {
+      setSelectedIds(filtered.map((s) => s.id));
+    } else {
+      setSelectedIds([]);
+    }
+  };
+
+  const handleToggleSelectOne = (docId: string, checked: boolean) => {
+    setConfirmBulkDelete(false);
+    setSelectedIds((prev) =>
+      checked ? Array.from(new Set([...prev, docId])) : prev.filter((id) => id !== docId)
+    );
+  };
+
+  const handleBulkStatusApply = async () => {
+    if (!canBulkManage || selectedIds.length === 0) return;
+    setApplyingBulk(true);
+    setErr('');
+    setMsg('');
+    try {
+      await bulkUpdateDiplomaStudents(selectedIds, { academicStatus: bulkStatus });
+      await logAuditAction({
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        actorRole: currentUser.role,
+        action: 'BULK_UPDATE_STUDENTS',
+        targetCollection: 'students_diploma',
+        targetId: `${selectedIds.length}_DIPLOMA`,
+        summary: `Bulk updated academicStatus to ${bulkStatus} for ${selectedIds.length} Diploma student(s).`,
+      });
+      setMsg(`Updated status to ${bulkStatus} for ${selectedIds.length} Diploma student(s).`);
+      setSelectedIds([]);
+      await onRefresh();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Bulk status update failed.');
+    } finally {
+      setApplyingBulk(false);
+    }
+  };
+
+  const handleBulkProgrammeApply = async () => {
+    if (!canBulkManage || selectedIds.length === 0 || !bulkProgrammeCode) return;
+    const prog = programmes.find((p) => p.shortCode === bulkProgrammeCode);
+    if (!prog) return;
+    setApplyingBulk(true);
+    setErr('');
+    setMsg('');
+    try {
+      await bulkUpdateDiplomaStudents(selectedIds, {
+        programmeCode: prog.shortCode,
+        programmeName: prog.name,
+        mqaCode: prog.mqaCode,
+        programmeNeedsReview: false,
+        programmeReviewNote: '',
+      });
+      await logAuditAction({
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        actorRole: currentUser.role,
+        action: 'BULK_UPDATE_STUDENTS',
+        targetCollection: 'students_diploma',
+        targetId: `${selectedIds.length}_DIPLOMA`,
+        summary: `Bulk mapped ${selectedIds.length} Diploma student(s) to ${prog.shortCode} (${prog.name}).`,
+      });
+      setMsg(`Mapped ${selectedIds.length} Diploma student(s) to ${prog.shortCode} — ${prog.name}.`);
+      setSelectedIds([]);
+      setBulkProgrammeCode('');
+      await onRefresh();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Bulk programme mapping failed.');
+    } finally {
+      setApplyingBulk(false);
+    }
+  };
+
+  const handleBulkIntakeApply = async () => {
+    const cleanIntake = bulkIntakeSession.trim().slice(0, 40);
+    if (!canBulkManage || selectedIds.length === 0 || !cleanIntake) return;
+    setApplyingBulk(true);
+    setErr('');
+    setMsg('');
+    try {
+      await bulkUpdateDiplomaStudents(selectedIds, { intakeSession: cleanIntake });
+      await logAuditAction({
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        actorRole: currentUser.role,
+        action: 'BULK_UPDATE_STUDENTS',
+        targetCollection: 'students_diploma',
+        targetId: `${selectedIds.length}_DIPLOMA`,
+        summary: `Bulk assigned intake session "${cleanIntake}" to ${selectedIds.length} Diploma student(s).`,
+      });
+      setMsg(`Updated intake session to "${cleanIntake}" for ${selectedIds.length} Diploma student(s).`);
+      setSelectedIds([]);
+      setBulkIntakeSession('');
+      await onRefresh();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Bulk intake assignment failed.');
+    } finally {
+      setApplyingBulk(false);
+    }
+  };
+
+  const handleBulkDeleteConfirm = async () => {
+    if (!canBulkManage || selectedIds.length === 0) return;
+    setApplyingBulk(true);
+    setErr('');
+    setMsg('');
+    try {
+      const count = selectedIds.length;
+      await bulkDeleteDiplomaStudents(selectedIds);
+      await logAuditAction({
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        actorRole: currentUser.role,
+        action: 'BULK_DELETE_STUDENTS',
+        targetCollection: 'students_diploma',
+        targetId: `${count}_DIPLOMA`,
+        summary: `Bulk deleted ${count} Diploma student record(s).`,
+      });
+      setMsg(`Deleted ${count} Diploma student record(s).`);
+      setSelectedIds([]);
+      setConfirmBulkDelete(false);
+      await onRefresh();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'Bulk delete failed.');
+    } finally {
+      setApplyingBulk(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 pb-4">
@@ -281,6 +473,37 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
         </div>
       )}
 
+      {/* Quick Status Filter Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3">
+        {(
+          [
+            { id: 'ALL', label: `All (${students.length})` },
+            { id: 'ACTIVE', label: `Active (${countActive})` },
+            { id: 'STAGING', label: `Migration Staging (${countStaging})` },
+            { id: 'COMPLETED', label: `Completed / Ended (${countCompleted})` },
+            { id: 'QUIT_MIA', label: `Quit / MIA (${countQuitMia})` },
+          ] as Array<{ id: DiplomaQuickTab; label: string }>
+        ).map((tabItem) => (
+          <button
+            key={tabItem.id}
+            type="button"
+            onClick={() => {
+              setQuickTab(tabItem.id);
+              setStatusFilter('ALL');
+            }}
+            className={`px-3 py-1.5 text-xs font-medium rounded border cursor-pointer ${
+              quickTab === tabItem.id
+                ? tabItem.id === 'STAGING'
+                  ? 'bg-amber-100 text-amber-950 border-amber-400'
+                  : 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            {tabItem.label}
+          </button>
+        ))}
+      </div>
+
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative">
@@ -301,12 +524,22 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
           <option value="ALL">All Programmes</option>
           {hasUnassigned && <option value="UNASSIGNED">UNASSIGNED (Pending Review)</option>}
           {programmes.map((p) => (
-            <option key={p.shortCode} value={p.shortCode}>{p.shortCode} — {p.name}</option>
+            <option key={p.shortCode} value={p.shortCode}>
+              {p.shortCode} — {p.name}{p.isLegacy ? ' (Legacy / Closed)' : ''}
+            </option>
+          ))}
+          {extraProgrammeCodes.map((code) => (
+            <option key={code} value={code}>
+              {code} (Legacy / Unmapped)
+            </option>
           ))}
         </select>
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
+          onChange={(e) => {
+            setStatusFilter(e.target.value);
+            if (e.target.value !== 'ALL') setQuickTab('ALL');
+          }}
           className="px-3 py-1.5 text-xs border border-slate-300 rounded bg-white"
         >
           <option value="ALL">All Academic Statuses</option>
@@ -328,12 +561,137 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
         </button>
       </div>
 
+      {/* Sticky Bulk Management Bar */}
+      {canBulkManage && selectedIds.length > 0 && (
+        <div className="sticky top-2 z-30 bg-slate-900 text-white rounded-lg p-3.5 shadow-lg space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold">
+              Bulk Management — {selectedIds.length} Diploma student(s) selected
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedIds([]);
+                setConfirmBulkDelete(false);
+              }}
+              className="px-2.5 py-1 text-[11px] text-slate-200 border border-slate-600 rounded hover:bg-slate-800 cursor-pointer"
+            >
+              Clear Selection
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-900">
+            <div className="flex items-center gap-1 bg-slate-800 p-1 rounded">
+              <select
+                value={bulkStatus}
+                onChange={(e) => setBulkStatus(e.target.value as DiplomaAcademicStatus)}
+                className="px-2 py-1 rounded bg-white border border-slate-300 text-xs"
+              >
+                {STATUS_OPTIONS.map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={applyingBulk}
+                onClick={handleBulkStatusApply}
+                className="px-2.5 py-1 font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              >
+                Apply Status
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 bg-slate-800 p-1 rounded">
+              <select
+                value={bulkProgrammeCode}
+                onChange={(e) => setBulkProgrammeCode(e.target.value)}
+                className="px-2 py-1 rounded bg-white border border-slate-300 text-xs max-w-xs"
+              >
+                <option value="">-- Map Official Programme --</option>
+                {(activeProgrammes.length > 0 ? activeProgrammes : programmes).map((p) => (
+                  <option key={p.shortCode} value={p.shortCode}>
+                    {p.shortCode} — {p.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={applyingBulk || !bulkProgrammeCode}
+                onClick={handleBulkProgrammeApply}
+                className="px-2.5 py-1 font-medium bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              >
+                Map Programme
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 bg-slate-800 p-1 rounded">
+              <input
+                type="text"
+                placeholder="Intake (e.g. APRIL 2026)"
+                value={bulkIntakeSession}
+                onChange={(e) => setBulkIntakeSession(e.target.value)}
+                className="px-2 py-1 rounded bg-white border border-slate-300 text-xs w-40"
+              />
+              <button
+                type="button"
+                disabled={applyingBulk || !bulkIntakeSession.trim()}
+                onClick={handleBulkIntakeApply}
+                className="px-2.5 py-1 font-medium bg-slate-600 text-white rounded hover:bg-slate-500 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              >
+                Set Intake
+              </button>
+            </div>
+
+            {!confirmBulkDelete ? (
+              <button
+                type="button"
+                disabled={applyingBulk}
+                onClick={() => setConfirmBulkDelete(true)}
+                className="px-3 py-1.5 font-medium bg-rose-600 text-white rounded hover:bg-rose-700 disabled:opacity-60 cursor-pointer inline-flex items-center gap-1 ml-auto"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete Selected
+              </button>
+            ) : (
+              <div className="flex items-center gap-1.5 bg-rose-950 border border-rose-500 px-2.5 py-1 rounded text-white ml-auto">
+                <span className="text-[11px]">Delete {selectedIds.length} record(s)?</span>
+                <button
+                  type="button"
+                  disabled={applyingBulk}
+                  onClick={handleBulkDeleteConfirm}
+                  className="px-2 py-0.5 bg-rose-600 rounded hover:bg-rose-500 font-semibold cursor-pointer"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  disabled={applyingBulk}
+                  onClick={() => setConfirmBulkDelete(false)}
+                  className="px-2 py-0.5 bg-slate-700 rounded hover:bg-slate-600 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Data Grid */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-600">
+                {canBulkManage && (
+                  <th className="py-2.5 px-3 w-9">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all filtered Diploma students"
+                      checked={filtered.length > 0 && filtered.every((s) => selectedIds.includes(s.id))}
+                      onChange={(e) => handleToggleSelectAll(e.target.checked)}
+                    />
+                  </th>
+                )}
                 <th className="py-2.5 px-3">Student ID</th>
                 <th className="py-2.5 px-3">Full Name &amp; NRIC</th>
                 <th className="py-2.5 px-3">Programme (MQA)</th>
@@ -346,8 +704,19 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
             <tbody>
               {filtered.map((s) => {
                 const missingFields = getMissingProfileFields(s);
+                const isSelected = selectedIds.includes(s.id);
                 return (
-                <tr key={s.id} className="border-b border-slate-100 hover:bg-slate-50">
+                <tr key={s.id} className={`border-b border-slate-100 hover:bg-slate-50 ${isSelected ? 'bg-blue-50/40' : ''}`}>
+                  {canBulkManage && (
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${s.fullName}`}
+                        checked={isSelected}
+                        onChange={(e) => handleToggleSelectOne(s.id, e.target.checked)}
+                      />
+                    </td>
+                  )}
                   <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">
                     {s.studentId}<span className="text-slate-400">{s.idSuffix}</span>
                   </td>
@@ -392,9 +761,15 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
                     </div>
                   </td>
                   <td className="py-2.5 px-3">
-                    <div className={`font-medium ${s.academicStatus === 'QUIT' || s.academicStatus === 'MIA' ? 'text-rose-700' : s.academicStatus === 'COMPLETED' ? 'text-emerald-700' : 'text-slate-900'}`}>
-                      {s.academicStatus}
-                    </div>
+                    {s.academicStatus === 'MIGRATION_STAGING' ? (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 border border-amber-300 text-[10px] font-semibold text-amber-900">
+                        STAGING (INACTIVE)
+                      </span>
+                    ) : (
+                      <div className={`font-medium ${s.academicStatus === 'QUIT' || s.academicStatus === 'MIA' ? 'text-rose-700' : s.academicStatus === 'COMPLETED' ? 'text-emerald-700' : 'text-slate-900'}`}>
+                        {s.academicStatus}
+                      </div>
+                    )}
                     <div className={`text-[11px] ${s.eiptsSyncStatus === 'SYNCED' ? 'text-emerald-700' : 'text-amber-700'}`}>
                       {s.eiptsSyncStatus}
                     </div>
@@ -442,7 +817,7 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
+                  <td colSpan={canBulkManage ? 8 : 7} className="py-8 text-center text-slate-500">
                     No Diploma student records found. Use &ldquo;Student Registration&rdquo; to enroll applicants or Master Admin&apos;s &ldquo;Load Demo GIS Data&rdquo;.
                   </td>
                 </tr>
@@ -579,8 +954,16 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
                       {editing.programmeCode === 'UNASSIGNED' && (
                         <option value="UNASSIGNED" disabled>UNASSIGNED — Select Verified Programme</option>
                       )}
+                      {editing.programmeCode !== 'UNASSIGNED' &&
+                        !programmes.some((p) => p.shortCode === editing.programmeCode) && (
+                          <option value={editing.programmeCode} disabled>
+                            {editing.programmeCode} — {editing.programmeName} (Legacy / Unmapped)
+                          </option>
+                        )}
                       {programmes.map((p) => (
-                        <option key={p.shortCode} value={p.shortCode}>{p.shortCode} — {p.name}</option>
+                        <option key={p.shortCode} value={p.shortCode}>
+                          {p.shortCode} — {p.name}{p.isLegacy ? ' (Legacy / Closed)' : ''}
+                        </option>
                       ))}
                     </select>
                   </div>

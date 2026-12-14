@@ -335,9 +335,14 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
   const [guardianPhone, setGuardianPhone] = useState('');
   const [guardianAddress, setGuardianAddress] = useState('');
 
+  const activeDipProgrammes = dipProgrammes.filter((p) => !p.isLegacy);
+  const activeSkmProgrammes = skmProgrammes.filter((p) => !p.isLegacy);
+  const folderDipOptions = activeDipProgrammes.length > 0 ? activeDipProgrammes : dipProgrammes;
+  const folderSkmOptions = activeSkmProgrammes.length > 0 ? activeSkmProgrammes : skmProgrammes;
+
   // Programme & Track Fields
-  const [dipProgCode, setDipProgCode] = useState(dipProgrammes[0]?.shortCode || 'DBA');
-  const [skmProgCode, setSkmProgCode] = useState(skmProgrammes[0]?.code || 'S1');
+  const [dipProgCode, setDipProgCode] = useState(folderDipOptions[0]?.shortCode || 'DBA');
+  const [skmProgCode, setSkmProgCode] = useState(folderSkmOptions[0]?.code || 'S1');
   const [programmeNeedsReview, setProgrammeNeedsReview] = useState(false);
   const [programmeReviewNote, setProgrammeReviewNote] = useState('');
 
@@ -1897,7 +1902,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
                   >
                     <option value="UNASSIGNED">UNASSIGNED — Pending Programme Verification</option>
-                    {dipProgrammes.map((p) => (
+                    {folderDipOptions.map((p) => (
                       <option key={p.shortCode} value={p.shortCode}>
                         {p.code} ({p.shortCode}) — {p.name}
                       </option>
@@ -1999,7 +2004,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
                   >
                     <option value="UNASSIGNED">UNASSIGNED — Pending Programme Verification</option>
-                    {skmProgrammes.map((p) => (
+                    {folderSkmOptions.map((p) => (
                       <option key={p.code} value={p.code}>
                         {p.code} — {p.name} ({p.classroomMonths}+{p.liMonths} mos)
                       </option>

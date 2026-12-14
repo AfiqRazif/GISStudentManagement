@@ -29,6 +29,7 @@ import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/f
 import {
   AcademicCalendarConfig,
   AuditLog,
+  DiplomaProgrammeRule,
   DiplomaStudent,
   FeeScheduleConfig,
   InstitutionalSettings,
@@ -36,6 +37,7 @@ import {
   RefCounterKey,
   RefCounters,
   SkmCohortBatch,
+  SkmProgrammeRule,
   SkmTrainee,
   UserAccount,
   UserRole,
@@ -256,7 +258,7 @@ export async function publishFeeSchedule(
       incentiveAmount: schedule.incentiveAmount,
       incentiveNotes: schedule.incentiveNotes,
       isActive: schedule.isActive,
-      programmes: schedule.programmes.slice(0, 30),
+      programmes: schedule.programmes.slice(0, 50),
       createdBy: schedule.createdBy,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -266,10 +268,25 @@ export async function publishFeeSchedule(
   }
 }
 
+export async function updateFeeScheduleProgrammes(
+  scheduleId: string,
+  programmes: Array<DiplomaProgrammeRule | SkmProgrammeRule>
+): Promise<void> {
+  const path = `config_fee_schedules/${scheduleId}`;
+  try {
+    await updateDoc(doc(db, 'config_fee_schedules', scheduleId), {
+      programmes: programmes.slice(0, 50),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function fetchDiplomaStudents(): Promise<DiplomaStudent[]> {
   const path = 'students_diploma';
   try {
-    const q = query(collection(db, path), limit(250));
+    const q = query(collection(db, path), limit(500));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ ...(d.data() as DiplomaStudent), id: d.id }));
   } catch (error) {
@@ -338,10 +355,51 @@ export async function deleteDiplomaStudent(docId: string): Promise<void> {
   }
 }
 
+export async function bulkUpdateDiplomaStudents(
+  docIds: string[],
+  patch: Record<string, unknown>
+): Promise<void> {
+  if (docIds.length === 0) return;
+  const path = 'students_diploma';
+  try {
+    const cleanPatch = {
+      ...stripUndefinedFields(patch),
+      updatedAt: serverTimestamp(),
+    };
+    for (let i = 0; i < docIds.length; i += 400) {
+      const chunk = docIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const docId of chunk) {
+        batch.update(doc(db, 'students_diploma', docId), cleanPatch);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function bulkDeleteDiplomaStudents(docIds: string[]): Promise<void> {
+  if (docIds.length === 0) return;
+  const path = 'students_diploma';
+  try {
+    for (let i = 0; i < docIds.length; i += 400) {
+      const chunk = docIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const docId of chunk) {
+        batch.delete(doc(db, 'students_diploma', docId));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function fetchSkmTrainees(): Promise<SkmTrainee[]> {
   const path = 'students_skm';
   try {
-    const q = query(collection(db, path), limit(250));
+    const q = query(collection(db, path), limit(500));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ ...(d.data() as SkmTrainee), id: d.id }));
   } catch (error) {
@@ -427,6 +485,47 @@ export async function bulkAssignSkmBatchAndPp(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function bulkUpdateSkmTrainees(
+  docIds: string[],
+  patch: Record<string, unknown>
+): Promise<void> {
+  if (docIds.length === 0) return;
+  const path = 'students_skm';
+  try {
+    const cleanPatch = {
+      ...stripUndefinedFields(patch),
+      updatedAt: serverTimestamp(),
+    };
+    for (let i = 0; i < docIds.length; i += 400) {
+      const chunk = docIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const docId of chunk) {
+        batch.update(doc(db, 'students_skm', docId), cleanPatch);
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function bulkDeleteSkmTrainees(docIds: string[]): Promise<void> {
+  if (docIds.length === 0) return;
+  const path = 'students_skm';
+  try {
+    for (let i = 0; i < docIds.length; i += 400) {
+      const chunk = docIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const docId of chunk) {
+        batch.delete(doc(db, 'students_skm', docId));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

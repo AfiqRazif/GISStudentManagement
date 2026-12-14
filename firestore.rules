@@ -210,7 +210,7 @@ service cloud.firestore {
       && data.incentiveAmount is number && data.incentiveAmount >= 0
       && isBoundedString(data.incentiveNotes, 300)
       && data.isActive is bool
-      && isOptionalMapArray(data.programmes, 30)
+      && isOptionalMapArray(data.programmes, 50)
       && isNonEmptyString(data.createdBy, 128)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -255,14 +255,14 @@ service cloud.firestore {
       && isBoundedString(data.email, 160)
       && isBoundedString(data.homeAddress, 400)
       && data.spmCredits is int && data.spmCredits >= 0 && data.spmCredits <= 20
-      && isNonEmptyString(data.programmeCode, 16)
+      && isNonEmptyString(data.programmeCode, 40)
       && isNonEmptyString(data.programmeName, 160)
       && isNonEmptyString(data.mqaCode, 40)
       && isNonEmptyString(data.intakeSession, 40)
       && isBoundedString(data.dateStart, 24)
       && isBoundedString(data.expectedEndDate, 24)
       && data.currentPart is int && data.currentPart >= 1 && data.currentPart <= 11
-      && data.academicStatus in ['ACTIVE_GIS', 'ACTIVE_PRACTICAL', 'COMPLETED_PRACTICAL', 'DEFERRED', 'ITQ', 'QUIT', 'MIA', 'COMPLETED']
+      && data.academicStatus in ['MIGRATION_STAGING', 'ACTIVE_GIS', 'ACTIVE_PRACTICAL', 'COMPLETED_PRACTICAL', 'DEFERRED', 'ITQ', 'QUIT', 'MIA', 'COMPLETED']
       && data.eiptsSyncStatus in ['SYNCED', 'PENDING_QUARTERLY_UPDATE']
       && isBoundedString(data.feeScheduleVersion, 80)
       && data.guardian is map
@@ -353,11 +353,11 @@ service cloud.firestore {
       && isBoundedString(data.phone, 40)
       && isBoundedString(data.email, 160)
       && isBoundedString(data.homeAddress, 400)
-      && isNonEmptyString(data.programmeCode, 16)
+      && isNonEmptyString(data.programmeCode, 40)
       && isNonEmptyString(data.programmeName, 160)
       && isNonEmptyString(data.nossCode, 40)
       && isNonEmptyString(data.tahap, 32)
-      && data.intakeYear is int && data.intakeYear >= 2020 && data.intakeYear <= 2040
+      && data.intakeYear is int && data.intakeYear >= 2000 && data.intakeYear <= 2040
       && isNonEmptyString(data.batchNumber, 40)
       && data.classroomMonths is int && data.classroomMonths >= 0 && data.classroomMonths <= 48
       && data.liMonths is int && data.liMonths >= 0 && data.liMonths <= 24
@@ -368,7 +368,7 @@ service cloud.firestore {
       && data.hostCompany is map
       && data.ptpkStatus in ['PTPK', 'CASH']
       && data.approvedPtpkAmount is number && data.approvedPtpkAmount >= 0
-      && data.trainingStatus in ['ACTIVE_GIS', 'ACTIVE_LI', 'TRAINING_ENDED', 'MIA', 'MC', 'ITQ', 'QUIT', 'COMPLETE', 'FAILED_REPEAT']
+      && data.trainingStatus in ['MIGRATION_STAGING', 'ACTIVE_GIS', 'ACTIVE_LI', 'TRAINING_ENDED', 'MIA', 'MC', 'ITQ', 'QUIT', 'COMPLETE', 'FAILED_REPEAT']
       && isBoundedString(data.feeScheduleVersion, 80)
       && data.guardian is map
       && data.balances is map

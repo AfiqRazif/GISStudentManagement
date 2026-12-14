@@ -34,14 +34,19 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   onSeedDemo,
   seeding,
 }) => {
-  const activeDip = diplomaStudents.filter((s) => ['ACTIVE_GIS', 'ACTIVE_PRACTICAL'].includes(s.academicStatus)).length;
-  const pendingEipts = diplomaStudents.filter((s) => s.eiptsSyncStatus === 'PENDING_QUARTERLY_UPDATE').length;
-  const activeSkm = skmTrainees.filter((t) => ['ACTIVE_GIS', 'ACTIVE_LI'].includes(t.trainingStatus)).length;
-  const unregMyspike = skmTrainees.filter((t) => t.myspikeStatus === 'UNREGISTERED').length;
+  const nonStagingDip = diplomaStudents.filter((s) => s.academicStatus !== 'MIGRATION_STAGING');
+  const nonStagingSkm = skmTrainees.filter((t) => t.trainingStatus !== 'MIGRATION_STAGING');
+  const dipStagingCount = diplomaStudents.length - nonStagingDip.length;
+  const skmStagingCount = skmTrainees.length - nonStagingSkm.length;
+
+  const activeDip = nonStagingDip.filter((s) => ['ACTIVE_GIS', 'ACTIVE_PRACTICAL'].includes(s.academicStatus)).length;
+  const pendingEipts = nonStagingDip.filter((s) => s.eiptsSyncStatus === 'PENDING_QUARTERLY_UPDATE').length;
+  const activeSkm = nonStagingSkm.filter((t) => ['ACTIVE_GIS', 'ACTIVE_LI'].includes(t.trainingStatus)).length;
+  const unregMyspike = nonStagingSkm.filter((t) => t.myspikeStatus === 'UNREGISTERED').length;
 
   const totalCashDue = [
-    ...diplomaStudents.map((s) => computeFeeLedgerBreakdown(s.balances, s.scholarshipAmount, s.approvedLoanAmount).netBalanceDue),
-    ...skmTrainees.map((t) => computeFeeLedgerBreakdown(t.balances, 0, t.approvedPtpkAmount).netBalanceDue),
+    ...nonStagingDip.map((s) => computeFeeLedgerBreakdown(s.balances, s.scholarshipAmount, s.approvedLoanAmount).netBalanceDue),
+    ...nonStagingSkm.map((t) => computeFeeLedgerBreakdown(t.balances, 0, t.approvedPtpkAmount).netBalanceDue),
   ].reduce((a, b) => a + b, 0);
 
   const isEmpty = diplomaStudents.length === 0 && skmTrainees.length === 0;
@@ -100,7 +105,8 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
           <div className="text-xs text-slate-500">Active Diploma Cohort</div>
           <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums mt-1">{activeDip}</div>
           <div className="text-xs text-slate-600 mt-1">
-            Total {diplomaStudents.length} · Pending e-IPTS: <span className="font-mono font-medium">{pendingEipts}</span>
+            Total {nonStagingDip.length} · Pending e-IPTS: <span className="font-mono font-medium">{pendingEipts}</span>
+            {dipStagingCount > 0 ? <span className="text-slate-400"> · {dipStagingCount} Staging</span> : null}
           </div>
         </div>
 
@@ -108,7 +114,8 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
           <div className="text-xs text-slate-500">Active SKM Trainees</div>
           <div className="text-2xl font-semibold text-slate-900 font-mono tabular-nums mt-1">{activeSkm}</div>
           <div className="text-xs text-slate-600 mt-1">
-            Total {skmTrainees.length} · Unreg MySPIKE: <span className="font-mono font-medium">{unregMyspike}</span>
+            Total {nonStagingSkm.length} · Unreg MySPIKE: <span className="font-mono font-medium">{unregMyspike}</span>
+            {skmStagingCount > 0 ? <span className="text-slate-400"> · {skmStagingCount} Staging</span> : null}
           </div>
         </div>
 
