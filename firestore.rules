@@ -570,6 +570,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isDiplomaAdmin() ||
+          (isFrontOfficeDiploma() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'documentChecklist', 'updatedAt'
+          ])) ||
           (isFrontOfficeDiploma() && (existing().academicStatus != 'QUIT' || incoming().academicStatus == 'MIGRATION_STAGING') && incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'nricOrPassport', 'dob', 'gender', 'race', 'nationality', 'religion',
             'spmCredits', 'phone', 'email', 'homeAddress',
@@ -631,6 +634,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isSkmAdmin() ||
+          ((isFrontOfficeSkm() || isSkmCoordinator()) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'documentChecklist', 'updatedAt'
+          ])) ||
           (isSkmCoordinator() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
             'myspikeId', 'myspikeStatus', 'batchNumber', 'assignedPpUid', 'assignedPpName',
             'industrialTrainingStart', 'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany',

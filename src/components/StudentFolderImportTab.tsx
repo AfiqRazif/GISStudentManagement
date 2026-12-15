@@ -48,6 +48,8 @@ import {
 import { matchDiplomaProgramme, matchSkmProgramme } from '../services/excelService';
 import {
   logAuditAction,
+  updateDiplomaStudentPartial,
+  updateSkmTraineePartial,
   uploadStudentDocumentFiles,
   upsertDiplomaStudent,
   upsertSkmTrainee,
@@ -783,10 +785,8 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         setErrorMsg('Your role cannot update Diploma student records.');
         return;
       }
-      if (!isFullDipAdmin && existing.academicStatus === 'QUIT') {
-        setErrorMsg('Only Diploma Admin or Master Admin can update a QUIT student profile.');
-        return;
-      }
+
+      const isQuitChecklistOnly = !isFullDipAdmin && existing.academicStatus === 'QUIT';
 
       setSaving(true);
       try {
@@ -797,88 +797,77 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         );
         setUploadProgressText(`Updating Diploma profile for ${existing.fullName}...`);
 
-        const nextGuardian = { ...existing.guardian };
-        let nextDob = existing.dob;
-        let nextGender = existing.gender;
-        let nextNationality = existing.nationality;
-        let nextRace = existing.race;
-        let nextReligion = existing.religion;
-        let nextPhone = existing.phone;
-        let nextEmail = existing.email;
-        let nextAddress = existing.homeAddress;
-        let nextSpmCredits = existing.spmCredits;
+        const changedFields: Record<string, unknown> = {
+          documentChecklist: checklist,
+        };
 
-        if (src) {
+        if (src && !isQuitChecklistOnly) {
           if (isEmptyOrPlaceholder(existing.dob) && src.dob) {
-            nextDob = src.dob;
+            changedFields.dob = src.dob;
             filledFields.push('Date of Birth');
           }
           if (!existing.gender && src.gender) {
-            nextGender = src.gender;
+            changedFields.gender = src.gender;
             filledFields.push('Gender');
           }
           if (isEmptyOrPlaceholder(existing.nationality) && src.nationality) {
-            nextNationality = src.nationality;
+            changedFields.nationality = src.nationality;
             filledFields.push('Nationality');
           }
           if (isEmptyOrPlaceholder(existing.race) && src.race) {
-            nextRace = src.race;
+            changedFields.race = src.race;
             filledFields.push('Race');
           }
           if (isEmptyOrPlaceholder(existing.religion) && src.religion) {
-            nextReligion = src.religion;
+            changedFields.religion = src.religion;
             filledFields.push('Religion');
           }
           if (isEmptyOrPlaceholder(existing.phone) && src.phone) {
-            nextPhone = src.phone.slice(0, 40);
+            changedFields.phone = src.phone.slice(0, 40);
             filledFields.push('Phone');
           }
           if (isEmptyOrPlaceholder(existing.email) && src.email) {
-            nextEmail = src.email;
+            changedFields.email = src.email;
             filledFields.push('Email');
           }
           if (isEmptyOrPlaceholder(existing.homeAddress) && src.homeAddress) {
-            nextAddress = src.homeAddress;
+            changedFields.homeAddress = src.homeAddress;
             filledFields.push('Home Address');
           }
+
+          const nextGuardian = { ...existing.guardian };
+          let guardianChanged = false;
           if (isEmptyOrPlaceholder(existing.guardian.name) && src.guardianName) {
             nextGuardian.name = src.guardianName.toUpperCase();
+            guardianChanged = true;
             filledFields.push('Guardian Name');
           }
           if (isEmptyOrPlaceholder(existing.guardian.nric) && src.guardianNric) {
             nextGuardian.nric = src.guardianNric;
+            guardianChanged = true;
             filledFields.push('Guardian NRIC');
           }
           if (isEmptyOrPlaceholder(existing.guardian.phone) && src.guardianPhone) {
             nextGuardian.phone = src.guardianPhone.slice(0, 40);
+            guardianChanged = true;
             filledFields.push('Guardian Phone');
           }
           if (isEmptyOrPlaceholder(existing.guardian.address) && (src.guardianAddress || src.homeAddress)) {
             nextGuardian.address = src.guardianAddress || src.homeAddress;
+            guardianChanged = true;
             filledFields.push('Guardian Address');
           }
+          if (guardianChanged) {
+            changedFields.guardian = nextGuardian;
+          }
+
           if (isFullDipAdmin && existing.spmCredits <= 3 && src.spmCredits > existing.spmCredits) {
-            nextSpmCredits = src.spmCredits;
+            changedFields.spmCredits = src.spmCredits;
             filledFields.push(`SPM Credits (${src.spmCredits})`);
           }
         }
 
-        const updatedRecord: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> = {
-          ...existing,
-          dob: nextDob,
-          gender: nextGender,
-          nationality: nextNationality,
-          race: nextRace,
-          religion: nextReligion,
-          phone: nextPhone,
-          email: nextEmail,
-          homeAddress: nextAddress,
-          spmCredits: nextSpmCredits,
-          guardian: nextGuardian,
-          documentChecklist: checklist,
-        };
-
-        await upsertDiplomaStudent(updatedRecord, false);
+        await updateDiplomaStudentPartial(existing.id, changedFields);
         await logAuditAction({
           actorUid: currentUser.uid,
           actorEmail: currentUser.email,
@@ -920,10 +909,6 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         setErrorMsg('Your role cannot update SKM trainee records.');
         return;
       }
-      if (!isFullSkmAdmin && existing.trainingStatus === 'QUIT') {
-        setErrorMsg('Only SKM Admin or Master Admin can update a QUIT trainee profile.');
-        return;
-      }
 
       setSaving(true);
       try {
@@ -934,79 +919,74 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         );
         setUploadProgressText(`Updating SKM profile for ${existing.fullName}...`);
 
-        const nextGuardian = { ...existing.guardian };
-        let nextDob = existing.dob;
-        let nextGender = existing.gender;
-        let nextRace = existing.race;
-        let nextPhone = existing.phone;
-        let nextEmail = existing.email;
-        let nextAddress = existing.homeAddress;
-        let nextAcademicQual = existing.academicQual;
+        const changedFields: Record<string, unknown> = {
+          documentChecklist: checklist,
+        };
 
+        // Non-admin roles on QUIT records may only attach Section I documents (documentChecklist)
         // SKM Coordinator firestore.rules limit updates to coordinator keys + documentChecklist
-        const canEditContactFields = isFullSkmAdmin || isFrontSkm;
+        const canEditContactFields =
+          isFullSkmAdmin || (isFrontSkm && existing.trainingStatus !== 'QUIT');
 
         if (src && canEditContactFields) {
           if (isEmptyOrPlaceholder(existing.dob) && src.dob) {
-            nextDob = src.dob;
+            changedFields.dob = src.dob;
             filledFields.push('Date of Birth');
           }
           if (!existing.gender && src.gender) {
-            nextGender = src.gender;
+            changedFields.gender = src.gender;
             filledFields.push('Gender');
           }
           if (isEmptyOrPlaceholder(existing.race) && src.race) {
-            nextRace = src.race;
+            changedFields.race = src.race;
             filledFields.push('Race');
           }
           if (isEmptyOrPlaceholder(existing.phone) && src.phone) {
-            nextPhone = src.phone.slice(0, 40);
+            changedFields.phone = src.phone.slice(0, 40);
             filledFields.push('Phone');
           }
           if (isEmptyOrPlaceholder(existing.email) && src.email) {
-            nextEmail = src.email;
+            changedFields.email = src.email;
             filledFields.push('Email');
           }
           if (isEmptyOrPlaceholder(existing.homeAddress) && src.homeAddress) {
-            nextAddress = src.homeAddress;
+            changedFields.homeAddress = src.homeAddress;
             filledFields.push('Home Address');
           }
+
+          const nextGuardian = { ...existing.guardian };
+          let guardianChanged = false;
           if (isEmptyOrPlaceholder(existing.guardian.name) && src.guardianName) {
             nextGuardian.name = src.guardianName.toUpperCase();
+            guardianChanged = true;
             filledFields.push('Guardian Name');
           }
           if (isEmptyOrPlaceholder(existing.guardian.nric) && src.guardianNric) {
             nextGuardian.nric = src.guardianNric;
+            guardianChanged = true;
             filledFields.push('Guardian NRIC');
           }
           if (isEmptyOrPlaceholder(existing.guardian.phone) && src.guardianPhone) {
             nextGuardian.phone = src.guardianPhone.slice(0, 40);
+            guardianChanged = true;
             filledFields.push('Guardian Phone');
           }
           if (isEmptyOrPlaceholder(existing.guardian.address) && (src.guardianAddress || src.homeAddress)) {
             nextGuardian.address = src.guardianAddress || src.homeAddress;
+            guardianChanged = true;
             filledFields.push('Guardian Address');
           }
+          if (guardianChanged) {
+            changedFields.guardian = nextGuardian;
+          }
+
           if (isFullSkmAdmin && isEmptyOrPlaceholder(existing.academicQual) && src.academicQual) {
-            nextAcademicQual = src.academicQual;
+            changedFields.academicQual = src.academicQual;
             filledFields.push('Academic Qualification');
           }
         }
 
-        const updatedRecord: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
-          ...existing,
-          dob: nextDob,
-          gender: nextGender,
-          race: nextRace,
-          academicQual: nextAcademicQual,
-          phone: nextPhone,
-          email: nextEmail,
-          homeAddress: nextAddress,
-          guardian: nextGuardian,
-          documentChecklist: checklist,
-        };
-
-        await upsertSkmTrainee(updatedRecord, false);
+        await updateSkmTraineePartial(existing.id, changedFields);
         await logAuditAction({
           actorUid: currentUser.uid,
           actorEmail: currentUser.email,
