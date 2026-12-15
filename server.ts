@@ -9,7 +9,83 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const GEMINI_DOC_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_DOC_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview'] as const;
+const GEMINI_RETRY_DELAYS_MS = [1500, 3000, 6000] as const;
+const GEMINI_HIGH_DEMAND_ERROR =
+  'Gemini AI is currently experiencing high server demand. Please wait 5–10 seconds and try scanning again.';
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const parts: string[] = [];
+  if (err instanceof Error) {
+    parts.push(err.message);
+  }
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (rec.status !== undefined) parts.push(String(rec.status));
+    if (rec.code !== undefined) parts.push(String(rec.code));
+    try {
+      parts.push(JSON.stringify(err));
+    } catch {
+      // ignore non-serializable error objects
+    }
+  } else if (err !== undefined) {
+    parts.push(String(err));
+  }
+  const combined = parts.join(' ').toLowerCase();
+  return (
+    combined.includes('503') ||
+    combined.includes('unavailable') ||
+    combined.includes('high demand') ||
+    combined.includes('overloaded') ||
+    combined.includes('429') ||
+    combined.includes('resource_exhausted')
+  );
+}
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  params: { contents: unknown; config: Record<string, unknown> }
+) {
+  let lastError: unknown;
+  type GenerateParams = Parameters<GoogleGenAI['models']['generateContent']>[0];
+  const typedParams = params as Omit<GenerateParams, 'model'>;
+
+  for (let mIdx = 0; mIdx < GEMINI_DOC_MODELS.length; mIdx++) {
+    const model = GEMINI_DOC_MODELS[mIdx];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await ai.models.generateContent({
+          model,
+          ...typedParams,
+        });
+      } catch (err) {
+        lastError = err;
+        if (!isRetryableGeminiError(err)) {
+          throw err;
+        }
+        const delayMs = GEMINI_RETRY_DELAYS_MS[attempt] ?? 6000;
+        console.warn(
+          `Gemini transient overload on ${model} (attempt ${attempt + 1}/3); retrying in ${delayMs}ms...`
+        );
+        if (attempt < 2 || mIdx < GEMINI_DOC_MODELS.length - 1) {
+          await sleep(delayMs);
+        }
+      }
+    }
+    if (mIdx < GEMINI_DOC_MODELS.length - 1) {
+      console.warn(`Failing over from ${model} to ${GEMINI_DOC_MODELS[mIdx + 1]} after retries.`);
+    }
+  }
+
+  if (isRetryableGeminiError(lastError)) {
+    throw new Error(GEMINI_HIGH_DEMAND_ERROR);
+  }
+  throw lastError instanceof Error ? lastError : new Error('Gemini content generation failed.');
+}
 
 interface FirebaseConfigFile {
   apiKey?: string;
@@ -475,8 +551,7 @@ async function startServer() {
         responseSchema = getSkmFeeSchema();
       }
 
-      const result = await ai.models.generateContent({
-        model: GEMINI_DOC_MODEL,
+      const result = await generateContentWithRetry(ai, {
         contents: {
           parts: [
             {
@@ -505,7 +580,7 @@ async function startServer() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error extracting rules from PDF';
       console.error('Error in /api/extract-rules:', message);
-      res.status(500).json({ error: message });
+      res.status(message === GEMINI_HIGH_DEMAND_ERROR ? 503 : 500).json({ error: message });
     }
   });
 
@@ -586,8 +661,7 @@ async function startServer() {
         '- Never guess or fabricate fields that are not visible or clearly inferable from the provided documents: return "" for unknown strings and 0 for spmCredits.',
       ].join('\n');
 
-      const result = await ai.models.generateContent({
-        model: GEMINI_DOC_MODEL,
+      const result = await generateContentWithRetry(ai, {
         contents: {
           parts: [...inlineParts, { text: prompt }],
         },
@@ -608,7 +682,7 @@ async function startServer() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error extracting student document details';
       console.error('Error in /api/extract-student-doc:', message);
-      res.status(500).json({ error: message });
+      res.status(message === GEMINI_HIGH_DEMAND_ERROR ? 503 : 500).json({ error: message });
     }
   });
 
@@ -731,8 +805,7 @@ async function startServer() {
         '   - Map GIS/SR08/APP24 or Borang Permohonan / Offer Letter to applicationForm; CIMB statement on SKM/PTPK to cimbStatementPtpk1; CIMB/Bank Islam on Diploma/PTPTN to cimbStatementPtptn1; SSPN statement to sspnStatementDip1; TNB/water utility bill to utilityBillSkm1; salary slip/pengesahan pendapatan to parentGuarantorPayslip1.',
       ].join('\n');
 
-      const result = await ai.models.generateContent({
-        model: GEMINI_DOC_MODEL,
+      const result = await generateContentWithRetry(ai, {
         contents: {
           parts: [...folderParts, { text: prompt }],
         },
@@ -824,7 +897,7 @@ async function startServer() {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error extracting student folder';
       console.error('Error in /api/extract-student-folder:', message);
-      res.status(500).json({ error: message });
+      res.status(message === GEMINI_HIGH_DEMAND_ERROR ? 503 : 500).json({ error: message });
     }
   });
 

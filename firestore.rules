@@ -570,9 +570,13 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isDiplomaAdmin() ||
-          (isFrontOfficeDiploma() && existing().academicStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'dob', 'gender', 'nationality', 'race', 'religion', 'phone', 'email', 'homeAddress',
-            'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo', 'updatedAt'
+          (isFrontOfficeDiploma() && (existing().academicStatus != 'QUIT' || incoming().academicStatus == 'MIGRATION_STAGING') && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'nricOrPassport', 'dob', 'gender', 'race', 'nationality', 'religion',
+            'spmCredits', 'phone', 'email', 'homeAddress',
+            'programmeCode', 'programmeName', 'mqaCode', 'intakeSession', 'expectedEndDate',
+            'ptptnStatus', 'approvedLoanAmount', 'academicStatus',
+            'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo',
+            'programmeNeedsReview', 'programmeReviewNote', 'updatedAt'
           ])) ||
           (isLecturer() && existing().academicStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
             'subjects', 'updatedAt'
@@ -635,9 +639,14 @@ service cloud.firestore {
           (isPP() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
             'competencies', 'trainingStatus', 'updatedAt'
           ])) ||
-          (isFrontOfficeSkm() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'dob', 'gender', 'race', 'phone', 'email', 'homeAddress',
-            'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo', 'updatedAt'
+          (isFrontOfficeSkm() && (existing().trainingStatus != 'QUIT' || incoming().trainingStatus == 'MIGRATION_STAGING') && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'nricOrPassport', 'dob', 'gender', 'race', 'academicQual', 'okuStatus', 'okuDetails',
+            'phone', 'email', 'homeAddress', 'myspikeId', 'myspikeStatus',
+            'programmeCode', 'programmeName', 'nossCode', 'tahap', 'intakeYear', 'batchNumber',
+            'classroomMonths', 'liMonths', 'dateStart', 'industrialTrainingStart', 'projectedDateEnd',
+            'ptpkStatus', 'approvedPtpkAmount', 'trainingStatus', 'assignedPpUid', 'assignedPpName',
+            'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo',
+            'programmeNeedsReview', 'programmeReviewNote', 'updatedAt'
           ]))
         );
 

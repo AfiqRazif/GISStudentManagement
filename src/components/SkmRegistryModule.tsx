@@ -3,6 +3,8 @@ import { Download, Printer, Search, Edit3, CheckCircle2, AlertCircle, Trash2, La
 import { createDefaultDocumentChecklist, SKM_PROGRAMMES_SEED } from '../data/seedDefaults';
 import { addMonthsISO, computeAge, formatRM, getMissingProfileFields, inferDobFromNric, inferGenderFromNric, isProfileActionNeeded } from '../lib/formatters';
 import {
+  canBulkDeleteStudents,
+  canBulkManageMigration,
   canEditSkmCoordinatorFields,
   canEditSkmCore,
   canEditSkmIntakeOrContact,
@@ -18,6 +20,7 @@ import {
   bulkUpdateSkmTrainees,
   deleteSkmTrainee,
   logAuditAction,
+  updateSkmTraineePartial,
   upsertSkmTrainee,
 } from '../services/firestoreService';
 import {
@@ -123,7 +126,8 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
   const scheduleVer = activeFeeSchedule?.versionCode || 'GIS/SY/V5- Ogos 2026';
 
   const canManageBatchAndPp = canEditSkmCoordinatorFields(currentUser.role);
-  const canBulkCore = canEditSkmCore(currentUser.role);
+  const canBulkManage = canBulkManageMigration(currentUser.role);
+  const canBulkDelete = canBulkDeleteStudents(currentUser.role) && canEditSkmCore(currentUser.role);
 
   const ppCandidates = staffUsers
     .filter((u) => u.status === 'ACTIVE' && (u.role === 'PP' || u.role === 'SKM_COORDINATOR'))
@@ -271,15 +275,38 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
     }
 
     const canCore = canEditSkmCore(currentUser.role) || isNewRecord;
-    const payloadToSave: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> =
-      canCore && editing.programmeCode !== 'UNASSIGNED'
-        ? { ...editing, programmeNeedsReview: false, programmeReviewNote: '' }
-        : editing;
+    const shouldClearReview =
+      canCore &&
+      editing.programmeCode !== 'UNASSIGNED' &&
+      (Boolean(editing.programmeNeedsReview) || Boolean(editing.programmeReviewNote));
+    const payloadToSave: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = shouldClearReview
+      ? { ...editing, programmeNeedsReview: false, programmeReviewNote: '' }
+      : editing;
 
     setSaving(true);
     setErr('');
     try {
-      await upsertSkmTrainee(payloadToSave, isNewRecord);
+      if (isNewRecord) {
+        await upsertSkmTrainee(payloadToSave, true);
+      } else {
+        const original = trainees.find((t) => t.id === payloadToSave.id);
+        if (!original) {
+          await upsertSkmTrainee(payloadToSave, false);
+        } else {
+          const changedFields: Record<string, unknown> = {};
+          for (const [key, val] of Object.entries(payloadToSave)) {
+            if (key === 'id' || key === 'createdAt' || key === 'updatedAt' || val === undefined) {
+              continue;
+            }
+            const prevVal = (original as unknown as Record<string, unknown>)[key];
+            if (JSON.stringify(val) !== JSON.stringify(prevVal)) {
+              changedFields[key] =
+                key === 'competencies' && Array.isArray(val) ? val.slice(0, 40) : val;
+            }
+          }
+          await updateSkmTraineePartial(payloadToSave.id, changedFields);
+        }
+      }
       await logAuditAction({
         actorUid: currentUser.uid,
         actorEmail: currentUser.email,
@@ -381,13 +408,13 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
 
   const getBulkEligibleTrainees = () => {
     const selectedTrainees = trainees.filter((t) => selectedIds.includes(t.id));
-    return currentUser.role === 'SKM_COORDINATOR'
-      ? selectedTrainees.filter((t) => t.trainingStatus !== 'QUIT')
-      : selectedTrainees;
+    return canEditSkmCore(currentUser.role)
+      ? selectedTrainees
+      : selectedTrainees.filter((t) => t.trainingStatus !== 'QUIT');
   };
 
   const handleBulkAssignSubmit = async () => {
-    if (!canManageBatchAndPp || selectedIds.length === 0) return;
+    if (!canBulkManage || selectedIds.length === 0) return;
     if (bulkBatchLabel === '__KEEP__' && bulkPpUid === '__KEEP__') {
       setErr('Choose a target Batch and/or Assigned PP before applying.');
       return;
@@ -397,7 +424,7 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
     const eligible = getBulkEligibleTrainees();
 
     if (eligible.length === 0) {
-      setErr('Selected trainees with QUIT status cannot be bulk updated by SKM Coordinator.');
+      setErr('Selected trainees with QUIT status cannot be bulk updated by non-admin roles.');
       return;
     }
 
@@ -447,11 +474,11 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
   };
 
   const handleBulkStatusApply = async () => {
-    if (!canManageBatchAndPp || selectedIds.length === 0) return;
+    if (!canBulkManage || selectedIds.length === 0) return;
     const selectedTrainees = trainees.filter((t) => selectedIds.includes(t.id));
     const eligible = getBulkEligibleTrainees();
     if (eligible.length === 0) {
-      setErr('Selected trainees with QUIT status cannot be bulk updated by SKM Coordinator.');
+      setErr('Selected trainees with QUIT status cannot be bulk updated by non-admin roles.');
       return;
     }
     setApplyingBulk(true);
@@ -485,14 +512,21 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
   };
 
   const handleBulkProgrammeApply = async () => {
-    if (!canBulkCore || selectedIds.length === 0 || !bulkProgrammeCode) return;
+    if (!canBulkManage || selectedIds.length === 0 || !bulkProgrammeCode) return;
     const prog = programmes.find((p) => p.code === bulkProgrammeCode);
     if (!prog) return;
+    const selectedTrainees = trainees.filter((t) => selectedIds.includes(t.id));
+    const eligible = getBulkEligibleTrainees();
+    if (eligible.length === 0) {
+      setErr('Selected trainees with QUIT status cannot be bulk updated by non-admin roles.');
+      return;
+    }
     setApplyingBulk(true);
     setErr('');
     setMsg('');
     try {
-      await bulkUpdateSkmTrainees(selectedIds, {
+      const eligibleIds = eligible.map((t) => t.id);
+      await bulkUpdateSkmTrainees(eligibleIds, {
         programmeCode: String(prog.code || 'SKM').trim().slice(0, 60),
         programmeName: String(prog.name || prog.code || 'SKM Programme').trim().slice(0, 250),
         nossCode: String(prog.nossCode || '').trim().slice(0, 120),
@@ -502,16 +536,19 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
         programmeNeedsReview: false,
         programmeReviewNote: '',
       });
+      const skippedQuitCount = selectedTrainees.length - eligible.length;
       await logAuditAction({
         actorUid: currentUser.uid,
         actorEmail: currentUser.email,
         actorRole: currentUser.role,
         action: 'BULK_UPDATE_STUDENTS',
         targetCollection: 'students_skm',
-        targetId: `${selectedIds.length}_TRAINEES`,
-        summary: `Bulk mapped ${selectedIds.length} SKM trainee(s) to ${prog.code} (${prog.name}).`,
+        targetId: `${eligible.length}_TRAINEES`,
+        summary: `Bulk mapped ${eligible.length} SKM trainee(s) to ${prog.code} (${prog.name})${skippedQuitCount > 0 ? ` (${skippedQuitCount} QUIT skipped)` : ''}.`,
       });
-      setMsg(`Mapped ${selectedIds.length} SKM trainee(s) to ${prog.code} — ${prog.name}.`);
+      setMsg(
+        `Mapped ${eligible.length} SKM trainee(s) to ${prog.code} — ${prog.name}${skippedQuitCount > 0 ? ` (${skippedQuitCount} QUIT record(s) skipped)` : ''}.`
+      );
       setSelectedIds([]);
       setBulkProgrammeCode('');
       await onRefresh();
@@ -523,7 +560,7 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
   };
 
   const handleBulkDeleteConfirm = async () => {
-    if (!canBulkCore || selectedIds.length === 0) return;
+    if (!canBulkDelete || selectedIds.length === 0) return;
     setApplyingBulk(true);
     setErr('');
     setMsg('');
@@ -736,7 +773,7 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
           </div>
 
           {/* Sticky Bulk Management Bar */}
-          {canManageBatchAndPp && selectedIds.length > 0 && (
+          {canBulkManage && selectedIds.length > 0 && (
             <div className="sticky top-2 z-30 bg-slate-900 text-white rounded-lg p-3.5 shadow-lg space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold">
@@ -775,30 +812,28 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
                   </button>
                 </div>
 
-                {canBulkCore && (
-                  <div className="flex items-center gap-1 bg-slate-800 p-1 rounded">
-                    <select
-                      value={bulkProgrammeCode}
-                      onChange={(e) => setBulkProgrammeCode(e.target.value)}
-                      className="px-2 py-1 rounded bg-white border border-slate-300 text-xs max-w-xs"
-                    >
-                      <option value="">-- Map Official Programme --</option>
-                      {(activeProgrammes.length > 0 ? activeProgrammes : programmes).map((p) => (
-                        <option key={p.code} value={p.code}>
-                          {p.code} — {p.name}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={applyingBulk || !bulkProgrammeCode}
-                      onClick={handleBulkProgrammeApply}
-                      className="px-2.5 py-1 font-medium bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                    >
-                      Map Programme
-                    </button>
-                  </div>
-                )}
+                <div className="flex items-center gap-1 bg-slate-800 p-1 rounded">
+                  <select
+                    value={bulkProgrammeCode}
+                    onChange={(e) => setBulkProgrammeCode(e.target.value)}
+                    className="px-2 py-1 rounded bg-white border border-slate-300 text-xs max-w-xs"
+                  >
+                    <option value="">-- Map Official Programme --</option>
+                    {(activeProgrammes.length > 0 ? activeProgrammes : programmes).map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.code} — {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={applyingBulk || !bulkProgrammeCode}
+                    onClick={handleBulkProgrammeApply}
+                    className="px-2.5 py-1 font-medium bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    Map Programme
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-1 bg-slate-800 p-1 rounded">
                   <select
@@ -848,7 +883,7 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
                   </button>
                 </div>
 
-                {canBulkCore && (
+                {canBulkDelete && (
                   !confirmBulkDelete ? (
                     <button
                       type="button"
@@ -898,7 +933,7 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-left text-slate-600">
-                    {canManageBatchAndPp && (
+                    {canBulkManage && (
                       <th className="py-2.5 px-3 w-9">
                         <input
                           type="checkbox"
@@ -923,7 +958,7 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
                     const isSelected = selectedIds.includes(t.id);
                     return (
                     <tr key={t.id} className={`border-b border-slate-100 hover:bg-slate-50 ${isSelected ? 'bg-blue-50/40' : ''}`}>
-                      {canManageBatchAndPp && (
+                      {canBulkManage && (
                         <td className="py-2.5 px-3">
                           <input
                             type="checkbox"
@@ -1045,7 +1080,7 @@ export const SkmRegistryModule: React.FC<SkmRegistryModuleProps> = ({
                   })}
                   {filtered.length === 0 && (
                     <tr>
-                      <td colSpan={canManageBatchAndPp ? 8 : 7} className="py-8 text-center text-slate-500">
+                      <td colSpan={canBulkManage ? 8 : 7} className="py-8 text-center text-slate-500">
                         No SKM trainee records found. Use &ldquo;Student Registration&rdquo; to enroll trainees or Master Admin&apos;s &ldquo;Load Demo GIS Data&rdquo;.
                       </td>
                     </tr>

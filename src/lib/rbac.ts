@@ -114,3 +114,11 @@ export function canManageDiplomaAcademicProgression(role: UserRole): boolean {
 export function canManageSkmPlacementAndNoss(role: UserRole): boolean {
   return ['MASTER_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR'].includes(role);
 }
+
+export function canBulkManageMigration(role: UserRole): boolean {
+  return ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE'].includes(role);
+}
+
+export function canBulkDeleteStudents(role: UserRole): boolean {
+  return ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'SKM_ADMIN'].includes(role);
+}

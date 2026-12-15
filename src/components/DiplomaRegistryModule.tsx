@@ -4,6 +4,8 @@ import { createDefaultDocumentChecklist, DIPLOMA_PROGRAMMES_SEED } from '../data
 import { addMonthsISO, formatRM, getMissingProfileFields, inferDobFromNric, inferGenderFromNric, isProfileActionNeeded } from '../lib/formatters';
 import {
   canApproveAppealsOrQuit,
+  canBulkDeleteStudents,
+  canBulkManageMigration,
   canEditDiplomaCore,
   canEditDiplomaIntakeOrContact,
   canManageDiplomaAcademicProgression,
@@ -17,6 +19,7 @@ import {
   bulkUpdateDiplomaStudents,
   deleteDiplomaStudent,
   logAuditAction,
+  updateDiplomaStudentPartial,
   upsertDiplomaStudent,
 } from '../services/firestoreService';
 import {
@@ -102,7 +105,8 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   const incentiveNameDefault = activeFeeSchedule?.incentiveName || 'Biasiswa Sara Hidup';
   const incentiveAmountDefault = activeFeeSchedule?.incentiveAmount ?? 4000;
   const scheduleVer = activeFeeSchedule?.versionCode || 'GIS/SY/V-OCT25';
-  const canBulkManage = canEditDiplomaCore(currentUser.role);
+  const canBulkManage = canBulkManageMigration(currentUser.role);
+  const canBulkDelete = canBulkDeleteStudents(currentUser.role) && canEditDiplomaCore(currentUser.role);
 
   const extraProgrammeCodes = Array.from(
     new Set(
@@ -202,15 +206,38 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
       setErr('Diploma entry requires minimum SPM pass with >= 3 credits.');
       return;
     }
-    const payloadToSave: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> =
-      canCore && editing.programmeCode !== 'UNASSIGNED'
-        ? { ...editing, programmeNeedsReview: false, programmeReviewNote: '' }
-        : editing;
+    const shouldClearReview =
+      canCore &&
+      editing.programmeCode !== 'UNASSIGNED' &&
+      (Boolean(editing.programmeNeedsReview) || Boolean(editing.programmeReviewNote));
+    const payloadToSave: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> = shouldClearReview
+      ? { ...editing, programmeNeedsReview: false, programmeReviewNote: '' }
+      : editing;
 
     setSaving(true);
     setErr('');
     try {
-      await upsertDiplomaStudent(payloadToSave, isNewRecord);
+      if (isNewRecord) {
+        await upsertDiplomaStudent(payloadToSave, true);
+      } else {
+        const original = students.find((s) => s.id === payloadToSave.id);
+        if (!original) {
+          await upsertDiplomaStudent(payloadToSave, false);
+        } else {
+          const changedFields: Record<string, unknown> = {};
+          for (const [key, val] of Object.entries(payloadToSave)) {
+            if (key === 'id' || key === 'createdAt' || key === 'updatedAt' || val === undefined) {
+              continue;
+            }
+            const prevVal = (original as unknown as Record<string, unknown>)[key];
+            if (JSON.stringify(val) !== JSON.stringify(prevVal)) {
+              changedFields[key] =
+                key === 'subjects' && Array.isArray(val) ? val.slice(0, 40) : val;
+            }
+          }
+          await updateDiplomaStudentPartial(payloadToSave.id, changedFields);
+        }
+      }
       await logAuditAction({
         actorUid: currentUser.uid,
         actorEmail: currentUser.email,
@@ -322,23 +349,40 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
     );
   };
 
+  const getBulkEligibleStudents = () => {
+    const selectedStudents = students.filter((s) => selectedIds.includes(s.id));
+    return canEditDiplomaCore(currentUser.role)
+      ? selectedStudents
+      : selectedStudents.filter((s) => s.academicStatus !== 'QUIT');
+  };
+
   const handleBulkStatusApply = async () => {
     if (!canBulkManage || selectedIds.length === 0) return;
+    const selectedStudents = students.filter((s) => selectedIds.includes(s.id));
+    const eligible = getBulkEligibleStudents();
+    if (eligible.length === 0) {
+      setErr('Selected students with QUIT status cannot be bulk updated by non-admin roles.');
+      return;
+    }
     setApplyingBulk(true);
     setErr('');
     setMsg('');
     try {
-      await bulkUpdateDiplomaStudents(selectedIds, { academicStatus: bulkStatus });
+      const eligibleIds = eligible.map((s) => s.id);
+      await bulkUpdateDiplomaStudents(eligibleIds, { academicStatus: bulkStatus });
+      const skippedQuitCount = selectedStudents.length - eligible.length;
       await logAuditAction({
         actorUid: currentUser.uid,
         actorEmail: currentUser.email,
         actorRole: currentUser.role,
         action: 'BULK_UPDATE_STUDENTS',
         targetCollection: 'students_diploma',
-        targetId: `${selectedIds.length}_DIPLOMA`,
-        summary: `Bulk updated academicStatus to ${bulkStatus} for ${selectedIds.length} Diploma student(s).`,
+        targetId: `${eligible.length}_DIPLOMA`,
+        summary: `Bulk updated academicStatus to ${bulkStatus} for ${eligible.length} Diploma student(s)${skippedQuitCount > 0 ? ` (${skippedQuitCount} QUIT skipped)` : ''}.`,
       });
-      setMsg(`Updated status to ${bulkStatus} for ${selectedIds.length} Diploma student(s).`);
+      setMsg(
+        `Updated status to ${bulkStatus} for ${eligible.length} Diploma student(s)${skippedQuitCount > 0 ? ` (${skippedQuitCount} QUIT record(s) skipped)` : ''}.`
+      );
       setSelectedIds([]);
       await onRefresh();
     } catch (error) {
@@ -352,27 +396,37 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
     if (!canBulkManage || selectedIds.length === 0 || !bulkProgrammeCode) return;
     const prog = programmes.find((p) => p.shortCode === bulkProgrammeCode);
     if (!prog) return;
+    const selectedStudents = students.filter((s) => selectedIds.includes(s.id));
+    const eligible = getBulkEligibleStudents();
+    if (eligible.length === 0) {
+      setErr('Selected students with QUIT status cannot be bulk updated by non-admin roles.');
+      return;
+    }
     setApplyingBulk(true);
     setErr('');
     setMsg('');
     try {
-      await bulkUpdateDiplomaStudents(selectedIds, {
-        programmeCode: prog.shortCode,
-        programmeName: prog.name,
-        mqaCode: prog.mqaCode,
+      const eligibleIds = eligible.map((s) => s.id);
+      await bulkUpdateDiplomaStudents(eligibleIds, {
+        programmeCode: String(prog.shortCode || prog.code || '').trim().slice(0, 60),
+        programmeName: String(prog.name || prog.shortCode || '').trim().slice(0, 250),
+        mqaCode: String(prog.mqaCode || '').trim().slice(0, 80),
         programmeNeedsReview: false,
         programmeReviewNote: '',
       });
+      const skippedQuitCount = selectedStudents.length - eligible.length;
       await logAuditAction({
         actorUid: currentUser.uid,
         actorEmail: currentUser.email,
         actorRole: currentUser.role,
         action: 'BULK_UPDATE_STUDENTS',
         targetCollection: 'students_diploma',
-        targetId: `${selectedIds.length}_DIPLOMA`,
-        summary: `Bulk mapped ${selectedIds.length} Diploma student(s) to ${prog.shortCode} (${prog.name}).`,
+        targetId: `${eligible.length}_DIPLOMA`,
+        summary: `Bulk mapped ${eligible.length} Diploma student(s) to ${prog.shortCode} (${prog.name})${skippedQuitCount > 0 ? ` (${skippedQuitCount} QUIT skipped)` : ''}.`,
       });
-      setMsg(`Mapped ${selectedIds.length} Diploma student(s) to ${prog.shortCode} — ${prog.name}.`);
+      setMsg(
+        `Mapped ${eligible.length} Diploma student(s) to ${prog.shortCode} — ${prog.name}${skippedQuitCount > 0 ? ` (${skippedQuitCount} QUIT record(s) skipped)` : ''}.`
+      );
       setSelectedIds([]);
       setBulkProgrammeCode('');
       await onRefresh();
@@ -384,23 +438,33 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   };
 
   const handleBulkIntakeApply = async () => {
-    const cleanIntake = bulkIntakeSession.trim().slice(0, 40);
+    const cleanIntake = bulkIntakeSession.trim().slice(0, 60);
     if (!canBulkManage || selectedIds.length === 0 || !cleanIntake) return;
+    const selectedStudents = students.filter((s) => selectedIds.includes(s.id));
+    const eligible = getBulkEligibleStudents();
+    if (eligible.length === 0) {
+      setErr('Selected students with QUIT status cannot be bulk updated by non-admin roles.');
+      return;
+    }
     setApplyingBulk(true);
     setErr('');
     setMsg('');
     try {
-      await bulkUpdateDiplomaStudents(selectedIds, { intakeSession: cleanIntake });
+      const eligibleIds = eligible.map((s) => s.id);
+      await bulkUpdateDiplomaStudents(eligibleIds, { intakeSession: cleanIntake });
+      const skippedQuitCount = selectedStudents.length - eligible.length;
       await logAuditAction({
         actorUid: currentUser.uid,
         actorEmail: currentUser.email,
         actorRole: currentUser.role,
         action: 'BULK_UPDATE_STUDENTS',
         targetCollection: 'students_diploma',
-        targetId: `${selectedIds.length}_DIPLOMA`,
-        summary: `Bulk assigned intake session "${cleanIntake}" to ${selectedIds.length} Diploma student(s).`,
+        targetId: `${eligible.length}_DIPLOMA`,
+        summary: `Bulk assigned intake session "${cleanIntake}" to ${eligible.length} Diploma student(s)${skippedQuitCount > 0 ? ` (${skippedQuitCount} QUIT skipped)` : ''}.`,
       });
-      setMsg(`Updated intake session to "${cleanIntake}" for ${selectedIds.length} Diploma student(s).`);
+      setMsg(
+        `Updated intake session to "${cleanIntake}" for ${eligible.length} Diploma student(s)${skippedQuitCount > 0 ? ` (${skippedQuitCount} QUIT record(s) skipped)` : ''}.`
+      );
       setSelectedIds([]);
       setBulkIntakeSession('');
       await onRefresh();
@@ -412,7 +476,7 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
   };
 
   const handleBulkDeleteConfirm = async () => {
-    if (!canBulkManage || selectedIds.length === 0) return;
+    if (!canBulkDelete || selectedIds.length === 0) return;
     setApplyingBulk(true);
     setErr('');
     setMsg('');
@@ -642,35 +706,37 @@ export const DiplomaRegistryModule: React.FC<DiplomaRegistryModuleProps> = ({
               </button>
             </div>
 
-            {!confirmBulkDelete ? (
-              <button
-                type="button"
-                disabled={applyingBulk}
-                onClick={() => setConfirmBulkDelete(true)}
-                className="px-3 py-1.5 font-medium bg-rose-600 text-white rounded hover:bg-rose-700 disabled:opacity-60 cursor-pointer inline-flex items-center gap-1 ml-auto"
-              >
-                <Trash2 className="w-3.5 h-3.5" /> Delete Selected
-              </button>
-            ) : (
-              <div className="flex items-center gap-1.5 bg-rose-950 border border-rose-500 px-2.5 py-1 rounded text-white ml-auto">
-                <span className="text-[11px]">Delete {selectedIds.length} record(s)?</span>
+            {canBulkDelete && (
+              !confirmBulkDelete ? (
                 <button
                   type="button"
                   disabled={applyingBulk}
-                  onClick={handleBulkDeleteConfirm}
-                  className="px-2 py-0.5 bg-rose-600 rounded hover:bg-rose-500 font-semibold cursor-pointer"
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="px-3 py-1.5 font-medium bg-rose-600 text-white rounded hover:bg-rose-700 disabled:opacity-60 cursor-pointer inline-flex items-center gap-1 ml-auto"
                 >
-                  Confirm
+                  <Trash2 className="w-3.5 h-3.5" /> Delete Selected
                 </button>
-                <button
-                  type="button"
-                  disabled={applyingBulk}
-                  onClick={() => setConfirmBulkDelete(false)}
-                  className="px-2 py-0.5 bg-slate-700 rounded hover:bg-slate-600 cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
+              ) : (
+                <div className="flex items-center gap-1.5 bg-rose-950 border border-rose-500 px-2.5 py-1 rounded text-white ml-auto">
+                  <span className="text-[11px]">Delete {selectedIds.length} record(s)?</span>
+                  <button
+                    type="button"
+                    disabled={applyingBulk}
+                    onClick={handleBulkDeleteConfirm}
+                    className="px-2 py-0.5 bg-rose-600 rounded hover:bg-rose-500 font-semibold cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    disabled={applyingBulk}
+                    onClick={() => setConfirmBulkDelete(false)}
+                    className="px-2 py-0.5 bg-slate-700 rounded hover:bg-slate-600 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )
             )}
           </div>
         </div>
