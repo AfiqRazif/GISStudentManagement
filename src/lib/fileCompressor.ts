@@ -12,7 +12,7 @@ export interface RenderedPdfPageImage {
 }
 
 export const MAX_RAW_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB raw limit
-export const MAX_PDF_ARCHIVE_BYTES = 35 * 1024 * 1024; // 35 MB PDF archive limit
+export const MAX_PDF_ARCHIVE_BYTES = 50 * 1024 * 1024; // 50 MB PDF archive limit
 export const OVERSIZED_PDF_AI_THRESHOLD_BYTES = 3 * 1024 * 1024; // 3 MB
 
 const MAX_IMAGE_DIM = 1800;
@@ -102,7 +102,7 @@ export async function compressDocumentFile(file: File): Promise<CompressedFileRe
 
   if (mimeType === 'application/pdf') {
     if (file.size > MAX_PDF_ARCHIVE_BYTES) {
-      throw new Error(`PDF "${file.name}" exceeds the 35MB storage archive limit.`);
+      throw new Error(`PDF "${file.name}" exceeds the 50MB maximum upload limit.`);
     }
     await verifyPdfSignature(file);
     return {

@@ -1526,7 +1526,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
                 : 'Drag & drop 1–15 scanned student folder documents here, or click to browse'}
           </div>
           <div className="text-[11px] text-slate-500 mt-1">
-            Supports PDF (up to 35 MB) and JPG / PNG / WEBP (up to 50 MB raw · auto-compressed for sharp OCR &amp; fast archiving)
+            Supports PDF, JPG, PNG, and WEBP up to 50 MB per file (large PDFs auto-rasterize &amp; split for AI and archiving)
           </div>
           <label className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer">
             <Upload className="w-3.5 h-3.5" />

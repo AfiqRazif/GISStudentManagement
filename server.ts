@@ -523,8 +523,8 @@ async function startServer() {
       }
 
       const cleanBase64 = pdfBase64.replace(/^data:application\/pdf;base64,/, '').trim();
-      if (cleanBase64.length === 0 || cleanBase64.length > 20 * 1024 * 1024) {
-        res.status(400).json({ error: 'PDF file is empty or exceeds the 15MB decoded limit.' });
+      if (cleanBase64.length === 0 || cleanBase64.length > 42 * 1024 * 1024) {
+        res.status(400).json({ error: 'PDF file is empty or exceeds the 31MB decoded limit.' });
         return;
       }
 
@@ -748,9 +748,9 @@ async function startServer() {
           return;
         }
         totalDecodedBytes += decodedBytes;
-        if (totalDecodedBytes > 22 * 1024 * 1024) {
+        if (totalDecodedBytes > 30 * 1024 * 1024) {
           res.status(400).json({
-            error: 'Total folder AI payload exceeds 22MB. Please split oversized PDFs or analyze fewer files at once.',
+            error: 'Total folder AI payload exceeds 30MB. Please split oversized PDFs or analyze fewer files at once.',
           });
           return;
         }
