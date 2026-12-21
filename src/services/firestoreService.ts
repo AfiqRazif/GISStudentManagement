@@ -24,7 +24,10 @@ import {
   DEFAULT_REF_COUNTERS,
   DEFAULT_SKM_FEE_SCHEDULE,
 } from '../data/seedDefaults';
-import { convertLargePdfToCompressedPageFiles } from '../lib/fileCompressor';
+import {
+  compressImageToFirestoreMaxBytes,
+  convertLargePdfToCompressedPageFiles,
+} from '../lib/fileCompressor';
 import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import {
   AcademicCalendarConfig,
@@ -751,12 +754,17 @@ export async function uploadStudentDocumentFiles(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     const code = (error as { code?: string })?.code || '';
+    const isImage =
+      file.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(file.name);
     const isStorageUnavailable =
       code.includes('storage/unknown') ||
       code.includes('storage/bucket-not-found') ||
       code.includes('storage/unauthenticated') ||
       code.includes('storage/unauthorized') ||
       msg.includes('storage/unknown') ||
+      msg.includes('storage/bucket-not-found') ||
+      msg.includes('storage/unauthenticated') ||
+      msg.includes('storage/unauthorized') ||
       msg.includes('storage/timeout') ||
       msg.toLowerCase().includes('bucket');
 
@@ -776,9 +784,27 @@ export async function uploadStudentDocumentFiles(
       return uploadedPages;
     }
 
+    if (isImage && isStorageUnavailable) {
+      const compressedFile = await compressImageToFirestoreMaxBytes(file);
+      const compressedUrl = await saveFileToFirestoreStoredDocs(
+        trackCollection,
+        safeDocId,
+        compressedFile
+      );
+      return [
+        {
+          url: compressedUrl,
+          fileName: compressedFile.name,
+          mimeType: 'image/jpeg',
+          file: compressedFile,
+          wasSplitFromPdf: false,
+        },
+      ];
+    }
+
     if (isStorageUnavailable) {
       throw new Error(
-        'Firebase Storage bucket is not enabled for large files (>680KB). Please upload JPG/PNG scans (auto-compressed) or PDF files.'
+        'Firebase Storage bucket is not enabled or unauthorized for large files (>680KB). Please upload JPG/PNG scans (auto-compressed) or PDF files.'
       );
     }
     throw error;

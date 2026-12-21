@@ -1060,11 +1060,15 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       }
 
       setSaving(true);
+      let parentCreated = false;
       try {
-        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId, 'DIPLOMA');
         setUploadProgressText('Saving Diploma student record to Firestore...');
 
         const isUnassigned = !selectedDipProg;
+        const resolvedDob = (dob.trim() || inferDobFromNric(cleanNric) || '').slice(0, 24);
+        const safeSpmCredits = Number.isFinite(spmCredits)
+          ? Math.max(0, Math.min(20, Math.round(spmCredits)))
+          : 3;
 
         const record: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> = {
           id: docId,
@@ -1073,29 +1077,30 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           fullName: cleanName.slice(0, 160),
           nricOrPassport: cleanNric.slice(0, 40),
           gender,
-          dob,
-          nationality: nationality.trim() || 'Malaysian',
-          race: race.trim() || 'Melayu',
-          religion: religion.trim() || 'Islam',
+          dob: resolvedDob,
+          nationality: (nationality.trim() || 'Malaysian').slice(0, 60),
+          race: (race.trim() || 'Melayu').slice(0, 40),
+          religion: (religion.trim() || 'Islam').slice(0, 40),
           okuStatus,
           phone: phone.trim().slice(0, 40),
-          email: email.trim(),
-          homeAddress: homeAddress.trim(),
-          spmCredits: Number.isFinite(spmCredits) ? spmCredits : 3,
+          email: email.trim().slice(0, 160),
+          homeAddress: homeAddress.trim().slice(0, 400),
+          spmCredits: safeSpmCredits,
           programmeCode: isUnassigned ? 'UNASSIGNED' : selectedDipProg.shortCode,
           programmeName: isUnassigned ? 'Unassigned (Pending Verification)' : selectedDipProg.name,
           mqaCode: isUnassigned ? 'PENDING' : selectedDipProg.mqaCode,
           programmeNeedsReview: isUnassigned ? true : programmeNeedsReview,
-          programmeReviewNote: isUnassigned
+          programmeReviewNote: (isUnassigned
             ? programmeReviewNote || 'Unassigned from AI folder scan'
-            : programmeReviewNote,
-          intakeSession: intakeSession.trim(),
+            : programmeReviewNote
+          ).slice(0, 300),
+          intakeSession: intakeSession.trim().slice(0, 60),
           dateStart: dipDateStart,
           expectedEndDate: computedDipEnd || dipDateStart,
           currentPart: 1,
           academicStatus: 'ACTIVE_GIS',
           eiptsSyncStatus: 'PENDING_QUARTERLY_UPDATE',
-          feeScheduleVersion: dipScheduleVer,
+          feeScheduleVersion: dipScheduleVer.slice(0, 120),
           guardian: {
             name: guardianName.trim().toUpperCase(),
             nric: guardianNric.trim(),
@@ -1108,7 +1113,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           fundingMode: dipFundingMode,
           ptptnStatus: dipFundingMode === 'PTPTN' ? 'NEW' : 'INACTIVE',
           approvedLoanAmount: dipFundingMode === 'PTPTN' && canManageDipLoan ? approvedLoanAmount : 0,
-          scholarshipName: dipIncentiveName,
+          scholarshipName: dipIncentiveName.slice(0, 120),
           scholarshipAmount: isUnassigned ? 0 : dipIncentiveAmt,
           balances: {
             registrationFee: isUnassigned ? 0 : dipRegFee,
@@ -1135,11 +1140,17 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
             monthsOutstanding: 0,
           },
           subjects: [],
-          documentChecklist: checklist,
+          documentChecklist: createDefaultDocumentChecklist(),
           createdBy: currentUser.uid,
         };
 
         await upsertDiplomaStudent(record, true);
+        parentCreated = true;
+
+        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId, 'DIPLOMA');
+        setUploadProgressText('Attaching scanned documents to Diploma profile...');
+        await updateDiplomaStudentPartial(docId, { documentChecklist: checklist });
+
         await logAuditAction({
           actorUid: currentUser.uid,
           actorEmail: currentUser.email,
@@ -1164,7 +1175,15 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         resetWorkspace();
         await onRefresh();
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to archive folder and save Diploma student.');
+        const detail = err instanceof Error ? err.message : 'Failed to archive folder and save Diploma student.';
+        setErrorMsg(
+          parentCreated
+            ? `Diploma student ${sid} was created, but attaching scanned files failed: ${detail}`
+            : `Could not create Diploma student ${sid}: ${detail}`
+        );
+        if (parentCreated) {
+          await onRefresh();
+        }
       } finally {
         setSaving(false);
         setUploadProgressText('');
@@ -1195,46 +1214,48 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       }
 
       setSaving(true);
+      let parentCreated = false;
       try {
-        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId, 'SKM');
         setUploadProgressText('Saving SKM trainee record to Firestore...');
 
         const isUnassigned = !selectedSkmProg;
-        const cleanMyspike = myspikeId.trim();
+        const resolvedDob = (dob.trim() || inferDobFromNric(cleanNric) || '').slice(0, 40);
+        const cleanMyspike = myspikeId.trim().slice(0, 60);
         const parsedYear = Number(skmDateStart.slice(0, 4));
         const derivedIntakeYear =
-          Number.isFinite(parsedYear) && parsedYear >= 2020 && parsedYear <= 2040
-            ? parsedYear
+          Number.isFinite(parsedYear) && parsedYear >= 1990 && parsedYear <= 2050
+            ? Math.round(parsedYear)
             : new Date().getFullYear();
 
         const record: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
           id: docId,
-          studentId: sid.slice(0, 40),
+          studentId: sid.slice(0, 60),
           myspikeId: cleanMyspike,
           myspikeStatus: cleanMyspike ? 'REGISTERED' : 'UNREGISTERED',
-          fullName: cleanName.slice(0, 160),
+          fullName: cleanName.slice(0, 200),
           nricOrPassport: cleanNric.slice(0, 40),
           gender,
-          dob,
-          race: race.trim() || 'Melayu',
-          academicQual: academicQual.trim() || 'SPM',
+          dob: resolvedDob,
+          race: (race.trim() || 'Melayu').slice(0, 60),
+          academicQual: (academicQual.trim() || 'SPM').slice(0, 200),
           okuStatus,
-          okuDetails: okuStatus === 'YES' ? okuDetails.trim() : '',
-          phone: phone.trim().slice(0, 40),
-          email: email.trim(),
-          homeAddress: homeAddress.trim(),
+          okuDetails: okuStatus === 'YES' ? okuDetails.trim().slice(0, 300) : '',
+          phone: phone.trim().slice(0, 60),
+          email: email.trim().slice(0, 160),
+          homeAddress: homeAddress.trim().slice(0, 500),
           programmeCode: isUnassigned ? 'UNASSIGNED' : selectedSkmProg.code,
           programmeName: isUnassigned ? 'Unassigned (Pending Verification)' : selectedSkmProg.name,
           nossCode: isUnassigned ? 'PENDING' : selectedSkmProg.nossCode,
           tahap: isUnassigned ? 'Tahap 2' : selectedSkmProg.tahap,
           programmeNeedsReview: isUnassigned ? true : programmeNeedsReview,
-          programmeReviewNote: isUnassigned
+          programmeReviewNote: (isUnassigned
             ? programmeReviewNote || 'Unassigned from AI folder scan'
-            : programmeReviewNote,
+            : programmeReviewNote
+          ).slice(0, 300),
           intakeYear: derivedIntakeYear,
-          batchNumber: batchNumber.trim(),
-          assignedPpUid: assignedPpUid.trim(),
-          assignedPpName: assignedPpName.trim(),
+          batchNumber: batchNumber.trim().slice(0, 60),
+          assignedPpUid: assignedPpUid.trim().slice(0, 128),
+          assignedPpName: assignedPpName.trim().slice(0, 160),
           classroomMonths: isUnassigned ? 0 : selectedSkmProg.classroomMonths,
           liMonths: isUnassigned ? 0 : selectedSkmProg.liMonths,
           dateStart: skmDateStart,
@@ -1245,7 +1266,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           ptpkStatus,
           approvedPtpkAmount: ptpkStatus === 'PTPK' && selectedSkmProg ? selectedSkmProg.tuitionFee : 0,
           trainingStatus: 'ACTIVE_GIS',
-          feeScheduleVersion: skmScheduleVer,
+          feeScheduleVersion: skmScheduleVer.slice(0, 120),
           guardian: {
             name: guardianName.trim().toUpperCase(),
             nric: guardianNric.trim(),
@@ -1280,11 +1301,17 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
             monthsOutstanding: 0,
           },
           competencies: [],
-          documentChecklist: checklist,
+          documentChecklist: createDefaultDocumentChecklist(),
           createdBy: currentUser.uid,
         };
 
         await upsertSkmTrainee(record, true);
+        parentCreated = true;
+
+        const { checklist, newAttachments, checkedCount } = await uploadQueuedFilesForDoc(docId, 'SKM');
+        setUploadProgressText('Attaching scanned documents to SKM profile...');
+        await updateSkmTraineePartial(docId, { documentChecklist: checklist });
+
         await logAuditAction({
           actorUid: currentUser.uid,
           actorEmail: currentUser.email,
@@ -1309,7 +1336,15 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         resetWorkspace();
         await onRefresh();
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to archive folder and save SKM trainee.');
+        const detail = err instanceof Error ? err.message : 'Failed to archive folder and save SKM trainee.';
+        setErrorMsg(
+          parentCreated
+            ? `SKM trainee ${sid} was created, but attaching scanned files failed: ${detail}`
+            : `Could not create SKM trainee ${sid}: ${detail}`
+        );
+        if (parentCreated) {
+          await onRefresh();
+        }
       } finally {
         setSaving(false);
         setUploadProgressText('');

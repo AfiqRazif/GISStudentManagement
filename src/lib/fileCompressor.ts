@@ -168,6 +168,69 @@ export async function compressDocumentFile(file: File): Promise<CompressedFileRe
   };
 }
 
+export async function compressImageToFirestoreMaxBytes(
+  file: File,
+  maxBytes = 600 * 1024
+): Promise<File> {
+  if (file.size <= maxBytes) {
+    return file;
+  }
+
+  const img = await loadImageElement(file);
+  const srcWidth = img.naturalWidth;
+  const srcHeight = img.naturalHeight;
+  const maxDim = Math.max(srcWidth, srcHeight) || 1;
+
+  const dimensionSteps = [1400, 1200, 1000, 800];
+  const qualitySteps = [0.75, 0.62, 0.5, 0.38];
+  let bestBlob: Blob | null = null;
+
+  for (const targetMaxDim of dimensionSteps) {
+    const scale = maxDim > targetMaxDim ? targetMaxDim / maxDim : 1;
+    const targetWidth = Math.max(1, Math.round(srcWidth * scale));
+    const targetHeight = Math.max(1, Math.round(srcHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context is unavailable in this browser.');
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    for (const quality of qualitySteps) {
+      const blob = await canvasToJpegBlob(canvas, quality);
+      if (!bestBlob || blob.size < bestBlob.size) {
+        bestBlob = blob;
+      }
+      if (blob.size <= maxBytes) {
+        const jpgName = replaceWithJpgExtension(file.name);
+        return new File([blob], jpgName, {
+          type: 'image/jpeg',
+          lastModified: file.lastModified || Date.now(),
+        });
+      }
+    }
+  }
+
+  if (bestBlob && bestBlob.size <= 680 * 1024) {
+    const jpgName = replaceWithJpgExtension(file.name);
+    return new File([bestBlob], jpgName, {
+      type: 'image/jpeg',
+      lastModified: file.lastModified || Date.now(),
+    });
+  }
+
+  throw new Error(
+    `Image "${file.name}" could not be compressed small enough for Firestore archival. Please crop or lower its resolution and try again.`
+  );
+}
+
 let workerConfigured = false;
 
 export async function renderPdfPagesToCompressedImages(
