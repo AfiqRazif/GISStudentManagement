@@ -330,30 +330,321 @@ function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): Record
   return clean;
 }
 
+function isPermissionDeniedError(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null && 'code' in error
+    ? String((error as { code?: unknown }).code ?? '')
+    : '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  const combined = `${code} ${msg}`.toLowerCase();
+  return combined.includes('permission-denied') || combined.includes('missing or insufficient permissions');
+}
+
+function formatDiagValue(val: unknown): string {
+  if (typeof val === 'number' && Number.isNaN(val)) return 'NaN';
+  if (val === undefined) return 'undefined';
+  if (val === null) return 'null';
+  if (typeof val === 'string') return val.length > 48 ? `"${val.slice(0, 48)}..." (len ${val.length})` : `"${val}"`;
+  if (Array.isArray(val)) return `Array(len ${val.length})`;
+  if (typeof val === 'object') return `Object(${Object.keys(val as Record<string, unknown>).length} keys)`;
+  return String(val);
+}
+
+const DOC_CHECKLIST_KEYS = [
+  'passportPhotos3', 'studentIc3', 'parentIc2', 'guarantorIc2',
+  'birthCert2', 'academicCert2', 'schoolLeavingCert2', 'kokurikulumCert1',
+  'parentGuarantorPayslip1', 'utilityBillSkm1', 'sspnStatementDip1',
+  'cimbStatementPtpk1', 'cimbStatementPtptn1', 'attachments',
+];
+
+function validateChecklistDiagnostics(dc: unknown, issues: string[]): void {
+  if (!dc || typeof dc !== 'object' || Array.isArray(dc)) {
+    issues.push(`documentChecklist = ${formatDiagValue(dc)} (expected map)`);
+    return;
+  }
+  const map = dc as Record<string, unknown>;
+  for (const key of DOC_CHECKLIST_KEYS) {
+    if (!(key in map)) {
+      issues.push(`documentChecklist.${key} is missing`);
+    } else if (key === 'attachments') {
+      if (!Array.isArray(map[key]) || map[key].length > 30) {
+        issues.push(`documentChecklist.attachments = ${formatDiagValue(map[key])} (expected list <= 30)`);
+      }
+    } else if (typeof map[key] !== 'boolean') {
+      issues.push(`documentChecklist.${key} = ${formatDiagValue(map[key])} (expected boolean)`);
+    }
+  }
+  for (const key of Object.keys(map)) {
+    if (!DOC_CHECKLIST_KEYS.includes(key)) {
+      issues.push(`documentChecklist.${key} is unexpected key`);
+    }
+  }
+}
+
+function checkBoundedString(
+  data: Record<string, unknown>,
+  key: string,
+  maxLen: number,
+  requiredNonEmpty: boolean,
+  issues: string[]
+): void {
+  const val = data[key];
+  if (typeof val !== 'string') {
+    issues.push(`${key} = ${formatDiagValue(val)} (expected string)`);
+    return;
+  }
+  if (requiredNonEmpty && val.length === 0) {
+    issues.push(`${key} = "" (must be non-empty)`);
+  }
+  if (val.length > maxLen) {
+    issues.push(`${key} length ${val.length} > max ${maxLen}`);
+  }
+}
+
+function checkNumberRange(
+  data: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number | null,
+  mustBeInt: boolean,
+  issues: string[]
+): void {
+  const val = data[key];
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    issues.push(`${key} = ${formatDiagValue(val)} (expected finite number)`);
+    return;
+  }
+  if (mustBeInt && !Number.isInteger(val)) {
+    issues.push(`${key} = ${val} (expected integer)`);
+  }
+  if (val < min) {
+    issues.push(`${key} = ${val} (< min ${min})`);
+  }
+  if (max !== null && val > max) {
+    issues.push(`${key} = ${val} (> max ${max})`);
+  }
+}
+
+function checkEnum(
+  data: Record<string, unknown>,
+  key: string,
+  allowed: string[],
+  issues: string[]
+): void {
+  const val = data[key];
+  if (typeof val !== 'string' || !allowed.includes(val)) {
+    issues.push(`${key} = ${formatDiagValue(val)} (allowed: ${allowed.join('|')})`);
+  }
+}
+
+function diagnoseDiplomaStudentRuleViolations(
+  data: Record<string, unknown>,
+  docId: string,
+  isNew: boolean,
+  authUid?: string
+): string[] {
+  const issues: string[] = [];
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) {
+    issues.push(`docId = ${formatDiagValue(docId)} (invalid ID pattern/length)`);
+  }
+
+  const requiredKeys = [
+    'studentId', 'idSuffix', 'fullName', 'nricOrPassport', 'gender',
+    'dob', 'nationality', 'race', 'religion', 'okuStatus',
+    'phone', 'email', 'homeAddress', 'spmCredits',
+    'programmeCode', 'programmeName', 'mqaCode', 'intakeSession',
+    'dateStart', 'expectedEndDate', 'currentPart', 'academicStatus',
+    'eiptsSyncStatus', 'feeScheduleVersion', 'guardian', 'fundingMode',
+    'ptptnStatus', 'approvedLoanAmount', 'scholarshipName', 'scholarshipAmount',
+    'balances', 'appeals', 'hostel', 'subjects', 'createdBy',
+  ];
+  const allowedKeys = [
+    ...requiredKeys,
+    'priorCumulativeCredits', 'priorCumulativeQualityPoints', 'documentChecklist', 'quitInfo',
+    'programmeNeedsReview', 'programmeReviewNote',
+  ];
+
+  for (const key of requiredKeys) {
+    if (!(key in data)) issues.push(`missing required key "${key}"`);
+  }
+  for (const key of Object.keys(data)) {
+    if (!allowedKeys.includes(key)) issues.push(`unexpected key "${key}"`);
+  }
+
+  checkBoundedString(data, 'studentId', 40, true, issues);
+  checkBoundedString(data, 'idSuffix', 16, false, issues);
+  checkBoundedString(data, 'fullName', 160, true, issues);
+  checkBoundedString(data, 'nricOrPassport', 40, true, issues);
+  checkEnum(data, 'gender', ['MALE', 'FEMALE'], issues);
+  checkBoundedString(data, 'dob', 24, false, issues);
+  checkBoundedString(data, 'nationality', 60, false, issues);
+  checkBoundedString(data, 'race', 40, false, issues);
+  checkBoundedString(data, 'religion', 40, false, issues);
+  checkEnum(data, 'okuStatus', ['NO', 'YES'], issues);
+  checkBoundedString(data, 'phone', 40, false, issues);
+  checkBoundedString(data, 'email', 160, false, issues);
+  checkBoundedString(data, 'homeAddress', 400, false, issues);
+  checkNumberRange(data, 'spmCredits', 0, 20, true, issues);
+  checkBoundedString(data, 'programmeCode', 60, false, issues);
+  checkBoundedString(data, 'programmeName', 250, false, issues);
+  checkBoundedString(data, 'mqaCode', 80, false, issues);
+  checkBoundedString(data, 'intakeSession', 60, false, issues);
+  checkBoundedString(data, 'dateStart', 40, false, issues);
+  checkBoundedString(data, 'expectedEndDate', 40, false, issues);
+  checkNumberRange(data, 'currentPart', 1, 11, true, issues);
+  checkEnum(data, 'academicStatus', ['MIGRATION_STAGING', 'ACTIVE_GIS', 'ACTIVE_PRACTICAL', 'COMPLETED_PRACTICAL', 'DEFERRED', 'ITQ', 'QUIT', 'MIA', 'COMPLETED'], issues);
+  checkEnum(data, 'eiptsSyncStatus', ['SYNCED', 'PENDING_QUARTERLY_UPDATE'], issues);
+  checkBoundedString(data, 'feeScheduleVersion', 120, false, issues);
+  checkEnum(data, 'fundingMode', ['PTPTN', 'CASH_FULL', 'CASH_INSTALLMENT', 'SPONSORED'], issues);
+  checkEnum(data, 'ptptnStatus', ['NEW', 'EXISTING', 'FULLY_RECEIVED', 'FAILED', 'INACTIVE'], issues);
+  checkNumberRange(data, 'approvedLoanAmount', 0, null, false, issues);
+  checkBoundedString(data, 'scholarshipName', 120, false, issues);
+  checkNumberRange(data, 'scholarshipAmount', 0, null, false, issues);
+  for (const mapKey of ['guardian', 'balances', 'appeals', 'hostel']) {
+    if (!data[mapKey] || typeof data[mapKey] !== 'object' || Array.isArray(data[mapKey])) {
+      issues.push(`${mapKey} = ${formatDiagValue(data[mapKey])} (expected map)`);
+    }
+  }
+  if (!Array.isArray(data.subjects) || data.subjects.length > 40) {
+    issues.push(`subjects = ${formatDiagValue(data.subjects)} (expected list <= 40)`);
+  }
+  if ('documentChecklist' in data) validateChecklistDiagnostics(data.documentChecklist, issues);
+  if ('programmeNeedsReview' in data && typeof data.programmeNeedsReview !== 'boolean') {
+    issues.push(`programmeNeedsReview = ${formatDiagValue(data.programmeNeedsReview)} (expected boolean)`);
+  }
+  if ('programmeReviewNote' in data) checkBoundedString(data, 'programmeReviewNote', 300, false, issues);
+  checkBoundedString(data, 'createdBy', 128, true, issues);
+  if (isNew && authUid && data.createdBy !== authUid) {
+    issues.push(`createdBy = ${formatDiagValue(data.createdBy)} (!== auth.currentUser.uid "${authUid}")`);
+  }
+
+  return issues;
+}
+
+function diagnoseSkmTraineeRuleViolations(
+  data: Record<string, unknown>,
+  docId: string,
+  isNew: boolean,
+  authUid?: string
+): string[] {
+  const issues: string[] = [];
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) {
+    issues.push(`docId = ${formatDiagValue(docId)} (invalid ID pattern/length)`);
+  }
+
+  const requiredKeys = [
+    'studentId', 'myspikeId', 'myspikeStatus', 'fullName', 'nricOrPassport',
+    'gender', 'dob', 'race', 'academicQual', 'okuStatus', 'okuDetails',
+    'phone', 'email', 'homeAddress', 'programmeCode', 'programmeName',
+    'nossCode', 'tahap', 'intakeYear', 'batchNumber',
+    'classroomMonths', 'liMonths', 'dateStart', 'industrialTrainingStart',
+    'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany',
+    'ptpkStatus', 'approvedPtpkAmount', 'trainingStatus', 'feeScheduleVersion',
+    'guardian', 'balances', 'appeals', 'hostel', 'competencies', 'createdBy',
+  ];
+  const allowedKeys = [
+    ...requiredKeys,
+    'documentChecklist', 'quitInfo', 'programmeNeedsReview', 'programmeReviewNote',
+    'assignedPpUid', 'assignedPpName',
+  ];
+
+  for (const key of requiredKeys) {
+    if (!(key in data)) issues.push(`missing required key "${key}"`);
+  }
+  for (const key of Object.keys(data)) {
+    if (!allowedKeys.includes(key)) issues.push(`unexpected key "${key}"`);
+  }
+
+  checkBoundedString(data, 'studentId', 60, true, issues);
+  checkBoundedString(data, 'myspikeId', 60, false, issues);
+  checkEnum(data, 'myspikeStatus', ['REGISTERED', 'UNREGISTERED'], issues);
+  checkBoundedString(data, 'fullName', 200, true, issues);
+  checkBoundedString(data, 'nricOrPassport', 40, false, issues);
+  checkEnum(data, 'gender', ['MALE', 'FEMALE'], issues);
+  checkBoundedString(data, 'dob', 40, false, issues);
+  checkBoundedString(data, 'race', 60, false, issues);
+  checkBoundedString(data, 'academicQual', 200, false, issues);
+  checkEnum(data, 'okuStatus', ['NO', 'YES'], issues);
+  checkBoundedString(data, 'okuDetails', 300, false, issues);
+  checkBoundedString(data, 'phone', 60, false, issues);
+  checkBoundedString(data, 'email', 160, false, issues);
+  checkBoundedString(data, 'homeAddress', 500, false, issues);
+  checkBoundedString(data, 'programmeCode', 60, false, issues);
+  checkBoundedString(data, 'programmeName', 250, false, issues);
+  checkBoundedString(data, 'nossCode', 120, false, issues);
+  checkBoundedString(data, 'tahap', 40, false, issues);
+  checkNumberRange(data, 'intakeYear', 1990, 2050, true, issues);
+  checkBoundedString(data, 'batchNumber', 60, false, issues);
+  checkNumberRange(data, 'classroomMonths', 0, 60, false, issues);
+  checkNumberRange(data, 'liMonths', 0, 36, false, issues);
+  checkBoundedString(data, 'dateStart', 40, false, issues);
+  checkBoundedString(data, 'industrialTrainingStart', 40, false, issues);
+  checkBoundedString(data, 'projectedDateEnd', 40, false, issues);
+  checkBoundedString(data, 'deferredFinalExamDate', 40, false, issues);
+  checkEnum(data, 'ptpkStatus', ['PTPK', 'CASH'], issues);
+  checkNumberRange(data, 'approvedPtpkAmount', 0, null, false, issues);
+  checkEnum(data, 'trainingStatus', ['MIGRATION_STAGING', 'ACTIVE_GIS', 'ACTIVE_LI', 'TRAINING_ENDED', 'MIA', 'MC', 'ITQ', 'QUIT', 'COMPLETE', 'FAILED_REPEAT'], issues);
+  checkBoundedString(data, 'feeScheduleVersion', 120, false, issues);
+  for (const mapKey of ['hostCompany', 'guardian', 'balances', 'appeals', 'hostel']) {
+    if (!data[mapKey] || typeof data[mapKey] !== 'object' || Array.isArray(data[mapKey])) {
+      issues.push(`${mapKey} = ${formatDiagValue(data[mapKey])} (expected map)`);
+    }
+  }
+  if (!Array.isArray(data.competencies) || data.competencies.length > 40) {
+    issues.push(`competencies = ${formatDiagValue(data.competencies)} (expected list <= 40)`);
+  }
+  if ('documentChecklist' in data) validateChecklistDiagnostics(data.documentChecklist, issues);
+  if ('programmeNeedsReview' in data && typeof data.programmeNeedsReview !== 'boolean') {
+    issues.push(`programmeNeedsReview = ${formatDiagValue(data.programmeNeedsReview)} (expected boolean)`);
+  }
+  if ('programmeReviewNote' in data) checkBoundedString(data, 'programmeReviewNote', 300, false, issues);
+  if ('assignedPpUid' in data) checkBoundedString(data, 'assignedPpUid', 128, false, issues);
+  if ('assignedPpName' in data) checkBoundedString(data, 'assignedPpName', 160, false, issues);
+  checkBoundedString(data, 'createdBy', 128, true, issues);
+  if (isNew && authUid && data.createdBy !== authUid) {
+    issues.push(`createdBy = ${formatDiagValue(data.createdBy)} (!== auth.currentUser.uid "${authUid}")`);
+  }
+
+  return issues;
+}
+
 export async function upsertDiplomaStudent(
   student: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'>,
   isNew: boolean
 ): Promise<void> {
   const path = `students_diploma/${student.id}`;
+  const { id: _ignored, ...rawPayload } = student;
+  const payload = stripUndefinedFields(rawPayload);
+  const subjects = Array.isArray(student.subjects) ? student.subjects.slice(0, 40) : [];
   try {
-    const { id: _ignored, ...rawPayload } = student;
-    const payload = stripUndefinedFields(rawPayload);
     if (isNew) {
       await setDoc(doc(db, 'students_diploma', student.id), {
         ...payload,
-        subjects: student.subjects.slice(0, 40),
+        subjects,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(doc(db, 'students_diploma', student.id), {
         ...payload,
-        subjects: student.subjects.slice(0, 40),
+        subjects,
         updatedAt: serverTimestamp(),
       });
     }
   } catch (error) {
-    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+    let enrichedError: unknown = error;
+    if (isPermissionDeniedError(error)) {
+      const issues = diagnoseDiplomaStudentRuleViolations(
+        { ...payload, subjects },
+        student.id,
+        isNew,
+        auth.currentUser?.uid
+      );
+      if (issues.length > 0) {
+        const baseMsg = error instanceof Error ? error.message : String(error);
+        enrichedError = new Error(`${baseMsg} | Invalid field(s): ${issues.join('; ')}`);
+      }
+    }
+    handleFirestoreError(enrichedError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
 }
 
@@ -438,25 +729,39 @@ export async function upsertSkmTrainee(
   isNew: boolean
 ): Promise<void> {
   const path = `students_skm/${trainee.id}`;
+  const { id: _ignored, ...rawPayload } = trainee;
+  const payload = stripUndefinedFields(rawPayload);
+  const competencies = Array.isArray(trainee.competencies) ? trainee.competencies.slice(0, 40) : [];
   try {
-    const { id: _ignored, ...rawPayload } = trainee;
-    const payload = stripUndefinedFields(rawPayload);
     if (isNew) {
       await setDoc(doc(db, 'students_skm', trainee.id), {
         ...payload,
-        competencies: trainee.competencies.slice(0, 40),
+        competencies,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
       await updateDoc(doc(db, 'students_skm', trainee.id), {
         ...payload,
-        competencies: trainee.competencies.slice(0, 40),
+        competencies,
         updatedAt: serverTimestamp(),
       });
     }
   } catch (error) {
-    handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+    let enrichedError: unknown = error;
+    if (isPermissionDeniedError(error)) {
+      const issues = diagnoseSkmTraineeRuleViolations(
+        { ...payload, competencies },
+        trainee.id,
+        isNew,
+        auth.currentUser?.uid
+      );
+      if (issues.length > 0) {
+        const baseMsg = error instanceof Error ? error.message : String(error);
+        enrichedError = new Error(`${baseMsg} | Invalid field(s): ${issues.join('; ')}`);
+      }
+    }
+    handleFirestoreError(enrichedError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
 }
 

@@ -1142,37 +1142,52 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           ? Math.max(0, Math.min(20, Math.round(spmCredits)))
           : 3;
 
+        const safeDipGender: 'MALE' | 'FEMALE' = gender === 'FEMALE' ? 'FEMALE' : 'MALE';
+        const safeDipOkuStatus: 'NO' | 'YES' = okuStatus === 'YES' ? 'YES' : 'NO';
+        const safeDipDateStart = String(dipDateStart || '').slice(0, 40);
+        const safeDipExpectedEnd = String(computedDipEnd || dipDateStart || '').slice(0, 40);
+        const safeApprovedLoan =
+          dipFundingMode === 'PTPTN' && canManageDipLoan
+            ? Math.max(0, Number(approvedLoanAmount) || 0)
+            : 0;
+        const safeDipIncentive = isUnassigned ? 0 : Math.max(0, Number(dipIncentiveAmt) || 0);
+        const safeDipRegFee = isUnassigned ? 0 : Math.max(0, Number(dipRegFee) || 0);
+        const safeDipUniformFee = isUnassigned ? 0 : Math.max(0, Number(selectedDipProg.uniformFee) || 0);
+        const safeDipTuitionFee = isUnassigned ? 0 : Math.max(0, Number(selectedDipProg.promoTuition) || 0);
+
         const record: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'> = {
           id: docId,
           studentId: sid.slice(0, 40),
           idSuffix: idSuffix.trim().slice(0, 16) || '/31',
           fullName: cleanName.slice(0, 160),
           nricOrPassport: cleanNric.slice(0, 40),
-          gender,
+          gender: safeDipGender,
           dob: resolvedDob,
           nationality: (nationality.trim() || 'Malaysian').slice(0, 60),
           race: (race.trim() || 'Melayu').slice(0, 40),
           religion: (religion.trim() || 'Islam').slice(0, 40),
-          okuStatus,
+          okuStatus: safeDipOkuStatus,
           phone: phone.trim().slice(0, 40),
           email: email.trim().slice(0, 160),
           homeAddress: homeAddress.trim().slice(0, 400),
           spmCredits: safeSpmCredits,
-          programmeCode: isUnassigned ? 'UNASSIGNED' : selectedDipProg.shortCode,
-          programmeName: isUnassigned ? 'Unassigned (Pending Verification)' : selectedDipProg.name,
-          mqaCode: isUnassigned ? 'PENDING' : selectedDipProg.mqaCode,
-          programmeNeedsReview: isUnassigned ? true : programmeNeedsReview,
+          programmeCode: isUnassigned ? 'UNASSIGNED' : String(selectedDipProg.shortCode || '').slice(0, 60),
+          programmeName: isUnassigned
+            ? 'Unassigned (Pending Verification)'
+            : String(selectedDipProg.name || '').slice(0, 250),
+          mqaCode: isUnassigned ? 'PENDING' : String(selectedDipProg.mqaCode || '').slice(0, 80),
+          programmeNeedsReview: isUnassigned ? true : Boolean(programmeNeedsReview),
           programmeReviewNote: (isUnassigned
             ? programmeReviewNote || 'Unassigned from AI folder scan'
             : programmeReviewNote
           ).slice(0, 300),
           intakeSession: intakeSession.trim().slice(0, 60),
-          dateStart: dipDateStart,
-          expectedEndDate: computedDipEnd || dipDateStart,
+          dateStart: safeDipDateStart,
+          expectedEndDate: safeDipExpectedEnd,
           currentPart: 1,
           academicStatus: 'ACTIVE_GIS',
           eiptsSyncStatus: 'PENDING_QUARTERLY_UPDATE',
-          feeScheduleVersion: dipScheduleVer.slice(0, 120),
+          feeScheduleVersion: String(dipScheduleVer || '').slice(0, 120),
           guardian: {
             name: guardianName.trim().toUpperCase(),
             nric: guardianNric.trim(),
@@ -1184,15 +1199,15 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           },
           fundingMode: dipFundingMode,
           ptptnStatus: dipFundingMode === 'PTPTN' ? 'NEW' : 'INACTIVE',
-          approvedLoanAmount: dipFundingMode === 'PTPTN' && canManageDipLoan ? approvedLoanAmount : 0,
-          scholarshipName: dipIncentiveName.slice(0, 120),
-          scholarshipAmount: isUnassigned ? 0 : dipIncentiveAmt,
+          approvedLoanAmount: safeApprovedLoan,
+          scholarshipName: String(dipIncentiveName || '').slice(0, 120),
+          scholarshipAmount: safeDipIncentive,
           balances: {
-            registrationFee: isUnassigned ? 0 : dipRegFee,
+            registrationFee: safeDipRegFee,
             registrationPaid: 0,
-            uniformFee: isUnassigned ? 0 : selectedDipProg.uniformFee,
+            uniformFee: safeDipUniformFee,
             uniformPaid: 0,
-            tuitionFee: isUnassigned ? 0 : selectedDipProg.promoTuition,
+            tuitionFee: safeDipTuitionFee,
             tuitionPaid: 0,
             resitRedoArrears: 0,
             repeatArrears: 0,
@@ -1213,7 +1228,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           },
           subjects: [],
           documentChecklist: createDefaultDocumentChecklist(),
-          createdBy: currentUser.uid,
+          createdBy: authUser.uid,
         };
 
         await upsertDiplomaStudent(record, true);
@@ -1343,6 +1358,26 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
             ? Math.round(parsedYear)
             : new Date().getFullYear();
 
+        const safeSkmGender: 'MALE' | 'FEMALE' = gender === 'FEMALE' ? 'FEMALE' : 'MALE';
+        const safeSkmOkuStatus: 'NO' | 'YES' = okuStatus === 'YES' ? 'YES' : 'NO';
+        const safeSkmPtpkStatus: 'PTPK' | 'CASH' = ptpkStatus === 'PTPK' ? 'PTPK' : 'CASH';
+        const safeSkmDateStart = String(skmDateStart || '').slice(0, 40);
+        const safeSkmLiStart = String(computedLiStart || skmDateStart || '').slice(0, 40);
+        const safeSkmProjectedEnd = String(computedSkmEnd || skmDateStart || '').slice(0, 40);
+        const safeClassroomMonths = isUnassigned
+          ? 0
+          : Math.min(60, Math.max(0, Number(selectedSkmProg.classroomMonths) || 0));
+        const safeLiMonths = isUnassigned
+          ? 0
+          : Math.min(36, Math.max(0, Number(selectedSkmProg.liMonths) || 0));
+        const safeSkmRegFee = isUnassigned ? 0 : Math.max(0, Number(skmRegFee) || 0);
+        const safeSkmUniformFee = isUnassigned ? 0 : Math.max(0, Number(selectedSkmProg.uniformFee) || 0);
+        const safeSkmTuitionFee = isUnassigned ? 0 : Math.max(0, Number(selectedSkmProg.tuitionFee) || 0);
+        const safeApprovedPtpkAmount =
+          safeSkmPtpkStatus === 'PTPK' && selectedSkmProg
+            ? Math.max(0, Number(selectedSkmProg.tuitionFee) || 0)
+            : 0;
+
         const record: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
           id: docId,
           studentId: sid.slice(0, 60),
@@ -1350,39 +1385,41 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           myspikeStatus: cleanMyspike ? 'REGISTERED' : 'UNREGISTERED',
           fullName: cleanName.slice(0, 200),
           nricOrPassport: cleanNric.slice(0, 40),
-          gender,
+          gender: safeSkmGender,
           dob: resolvedDob,
           race: (race.trim() || 'Melayu').slice(0, 60),
           academicQual: (academicQual.trim() || 'SPM').slice(0, 200),
-          okuStatus,
-          okuDetails: okuStatus === 'YES' ? okuDetails.trim().slice(0, 300) : '',
+          okuStatus: safeSkmOkuStatus,
+          okuDetails: safeSkmOkuStatus === 'YES' ? okuDetails.trim().slice(0, 300) : '',
           phone: phone.trim().slice(0, 60),
           email: email.trim().slice(0, 160),
           homeAddress: homeAddress.trim().slice(0, 500),
-          programmeCode: isUnassigned ? 'UNASSIGNED' : selectedSkmProg.code,
-          programmeName: isUnassigned ? 'Unassigned (Pending Verification)' : selectedSkmProg.name,
-          nossCode: isUnassigned ? 'PENDING' : selectedSkmProg.nossCode,
-          tahap: isUnassigned ? 'Tahap 2' : selectedSkmProg.tahap,
-          programmeNeedsReview: isUnassigned ? true : programmeNeedsReview,
+          programmeCode: isUnassigned ? 'UNASSIGNED' : String(selectedSkmProg.code || '').slice(0, 60),
+          programmeName: isUnassigned
+            ? 'Unassigned (Pending Verification)'
+            : String(selectedSkmProg.name || '').slice(0, 250),
+          nossCode: isUnassigned ? 'PENDING' : String(selectedSkmProg.nossCode || '').slice(0, 120),
+          tahap: isUnassigned ? 'Tahap 2' : String(selectedSkmProg.tahap || '').slice(0, 40),
+          programmeNeedsReview: isUnassigned ? true : Boolean(programmeNeedsReview),
           programmeReviewNote: (isUnassigned
             ? programmeReviewNote || 'Unassigned from AI folder scan'
             : programmeReviewNote
           ).slice(0, 300),
           intakeYear: derivedIntakeYear,
           batchNumber: batchNumber.trim().slice(0, 60),
-          assignedPpUid: assignedPpUid.trim().slice(0, 128),
-          assignedPpName: assignedPpName.trim().slice(0, 160),
-          classroomMonths: isUnassigned ? 0 : selectedSkmProg.classroomMonths,
-          liMonths: isUnassigned ? 0 : selectedSkmProg.liMonths,
-          dateStart: skmDateStart,
-          industrialTrainingStart: computedLiStart || skmDateStart,
-          projectedDateEnd: computedSkmEnd || skmDateStart,
+          assignedPpUid: String(assignedPpUid || '').trim().slice(0, 128),
+          assignedPpName: String(assignedPpName || '').trim().slice(0, 160),
+          classroomMonths: safeClassroomMonths,
+          liMonths: safeLiMonths,
+          dateStart: safeSkmDateStart,
+          industrialTrainingStart: safeSkmLiStart,
+          projectedDateEnd: safeSkmProjectedEnd,
           deferredFinalExamDate: '',
           hostCompany: { name: '', address: '', supervisor: '', phone: '' },
-          ptpkStatus,
-          approvedPtpkAmount: ptpkStatus === 'PTPK' && selectedSkmProg ? selectedSkmProg.tuitionFee : 0,
+          ptpkStatus: safeSkmPtpkStatus,
+          approvedPtpkAmount: safeApprovedPtpkAmount,
           trainingStatus: 'ACTIVE_GIS',
-          feeScheduleVersion: skmScheduleVer.slice(0, 120),
+          feeScheduleVersion: String(skmScheduleVer || '').slice(0, 120),
           guardian: {
             name: guardianName.trim().toUpperCase(),
             nric: guardianNric.trim(),
@@ -1393,11 +1430,11 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
             address: guardianAddress.trim() || homeAddress.trim(),
           },
           balances: {
-            registrationFee: isUnassigned ? 0 : skmRegFee,
+            registrationFee: safeSkmRegFee,
             registrationPaid: 0,
-            uniformFee: isUnassigned ? 0 : selectedSkmProg.uniformFee,
+            uniformFee: safeSkmUniformFee,
             uniformPaid: 0,
-            tuitionFee: isUnassigned ? 0 : selectedSkmProg.tuitionFee,
+            tuitionFee: safeSkmTuitionFee,
             tuitionPaid: 0,
             resitRedoArrears: 0,
             repeatArrears: 0,
@@ -1418,7 +1455,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           },
           competencies: [],
           documentChecklist: createDefaultDocumentChecklist(),
-          createdBy: currentUser.uid,
+          createdBy: authUser.uid,
         };
 
         await upsertSkmTrainee(record, true);
