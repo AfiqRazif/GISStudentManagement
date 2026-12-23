@@ -48,13 +48,62 @@ import {
 
 const MASTER_ADMIN_EMAIL = 'afiqjacksonmusic@gmail.com';
 
+const VALID_USER_ROLES: UserRole[] = [
+  'MASTER_ADMIN',
+  'DIPLOMA_ADMIN',
+  'SKM_ADMIN',
+  'SKM_COORDINATOR',
+  'PP',
+  'LECTURER',
+  'FRONT_OFFICE',
+];
+const VALID_USER_STATUSES: Array<'ACTIVE' | 'DISABLED'> = ['ACTIVE', 'DISABLED'];
+
 export async function ensureUserProfile(firebaseUser: FirebaseUser): Promise<UserAccount> {
   const path = `users/${firebaseUser.uid}`;
   try {
     const userRef = doc(db, 'users', firebaseUser.uid);
     const snap = await getDoc(userRef);
     if (snap.exists()) {
-      return snap.data() as UserAccount;
+      const existingData = snap.data() as UserAccount;
+      const rawRole = existingData.role as unknown;
+      const rawStatus = existingData.status as unknown;
+      const normalizedRole = typeof rawRole === 'string' ? rawRole.trim().toUpperCase() : '';
+      const normalizedStatus = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : '';
+
+      const roleNeedsFix = typeof rawRole === 'string' && normalizedRole !== rawRole;
+      const statusNeedsFix = typeof rawStatus === 'string' && normalizedStatus !== rawStatus;
+
+      if (roleNeedsFix || statusNeedsFix) {
+        const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+        const canWriteRole = roleNeedsFix && VALID_USER_ROLES.includes(normalizedRole as UserRole);
+        const canWriteStatus =
+          statusNeedsFix && VALID_USER_STATUSES.includes(normalizedStatus as 'ACTIVE' | 'DISABLED');
+
+        if (canWriteRole) patch.role = normalizedRole;
+        if (canWriteStatus) patch.status = normalizedStatus;
+
+        if (canWriteRole || canWriteStatus) {
+          try {
+            await updateDoc(userRef, patch);
+          } catch (normErr) {
+            console.warn(
+              `Could not persist normalized role/status for ${path} (likely requires MASTER_ADMIN):`,
+              normErr
+            );
+          }
+        }
+
+        return {
+          ...existingData,
+          role: canWriteRole ? (normalizedRole as UserRole) : existingData.role,
+          status: canWriteStatus
+            ? (normalizedStatus as 'ACTIVE' | 'DISABLED')
+            : existingData.status,
+        };
+      }
+
+      return existingData;
     }
 
     const isBootstrap = firebaseUser.email?.toLowerCase() === MASTER_ADMIN_EMAIL && firebaseUser.emailVerified;

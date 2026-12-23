@@ -89,7 +89,11 @@ function normalizeOkuStatus(raw: unknown): 'YES' | 'NO' {
   return 'NO';
 }
 
-function formatStudentCreateError(err: unknown, fallback: string): string {
+async function formatStudentCreateError(
+  err: unknown,
+  fallback: string,
+  fallbackUser?: UserAccount
+): Promise<string> {
   const raw = err instanceof Error ? err.message : fallback;
   let coreMessage = raw;
   try {
@@ -103,7 +107,27 @@ function formatStudentCreateError(err: unknown, fallback: string): string {
 
   const lower = `${raw} ${coreMessage}`.toLowerCase();
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return `${coreMessage} — If this is a brand-new Student ID and your staff account is ACTIVE with an allowed role, ask a Master Admin to publish firestore.rules to Firestore database "${FIRESTORE_DB_ID}".`;
+    const authUser = auth.currentUser;
+    const authUid = authUser?.uid || fallbackUser?.uid || 'NONE';
+    let liveEmail = authUser?.email || fallbackUser?.email || 'UNKNOWN';
+    let liveRole = 'NOT_FOUND';
+    let liveStatus = 'NOT_FOUND';
+
+    if (authUser?.uid) {
+      try {
+        const liveProfile = await fetchLiveUserProfile(authUser.uid);
+        if (liveProfile) {
+          liveEmail = String(liveProfile.email ?? liveEmail);
+          liveRole = JSON.stringify(liveProfile.role ?? 'MISSING');
+          liveStatus = JSON.stringify(liveProfile.status ?? 'MISSING');
+        }
+      } catch {
+        liveRole = 'READ_ERROR';
+        liveStatus = 'READ_ERROR';
+      }
+    }
+
+    return `${coreMessage} [Auth UID: ${authUid}, Email: ${liveEmail}, Live Role: ${liveRole}, Live Status: ${liveStatus}] — If this is a brand-new Student ID and your staff account is ACTIVE with an allowed role, ask a Master Admin to publish firestore.rules to Firestore database "${FIRESTORE_DB_ID}".`;
   }
   return coreMessage;
 }
@@ -1274,7 +1298,11 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         resetWorkspace();
         await onRefresh();
       } catch (err) {
-        const detail = formatStudentCreateError(err, 'Failed to archive folder and save Diploma student.');
+        const detail = await formatStudentCreateError(
+          err,
+          'Failed to archive folder and save Diploma student.',
+          currentUser
+        );
         setErrorMsg(
           parentCreated
             ? `Diploma student ${sid} was created, but attaching scanned files failed: ${detail}`
@@ -1503,7 +1531,11 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         resetWorkspace();
         await onRefresh();
       } catch (err) {
-        const detail = formatStudentCreateError(err, 'Failed to archive folder and save SKM trainee.');
+        const detail = await formatStudentCreateError(
+          err,
+          'Failed to archive folder and save SKM trainee.',
+          currentUser
+        );
         setErrorMsg(
           parentCreated
             ? `SKM trainee ${sid} was created, but attaching scanned files failed: ${detail}`
