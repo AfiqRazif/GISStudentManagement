@@ -89,6 +89,29 @@ export async function fetchAllUsers(): Promise<UserAccount[]> {
   }
 }
 
+export async function fetchLiveUserProfile(uid: string): Promise<UserAccount | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? (snap.data() as UserAccount) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function checkStudentDocExists(
+  collectionName: 'students_diploma' | 'students_skm',
+  docId: string
+): Promise<boolean> {
+  const path = `${collectionName}/${docId}`;
+  try {
+    const snap = await getDoc(doc(db, collectionName, docId));
+    return snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
 export async function updateUserAccountRole(
   uid: string,
   updates: Pick<UserAccount, 'role' | 'status' | 'assignedProgrammes' | 'assignedBatches'>

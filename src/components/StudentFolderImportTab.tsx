@@ -32,6 +32,7 @@ import {
   inferDobFromNric,
   inferGenderFromNric,
 } from '../lib/formatters';
+import { auth } from '../lib/firebase';
 import {
   canEditDiplomaCore,
   canEditSkmCore,
@@ -47,6 +48,8 @@ import {
 } from '../services/documentExtractService';
 import { matchDiplomaProgramme, matchSkmProgramme } from '../services/excelService';
 import {
+  checkStudentDocExists,
+  fetchLiveUserProfile,
   logAuditAction,
   updateDiplomaStudentPartial,
   updateSkmTraineePartial,
@@ -65,8 +68,33 @@ import {
   SkmTrainee,
   StudentDocumentAttachment,
   UserAccount,
+  UserRole,
 } from '../types/gis';
 import { countBatchEnrolled } from './SkmBatchCohortsPanel';
+
+const FIRESTORE_DB_ID = 'ai-studio-e4c57944-4a78-430d-9320-c5fc74a9396d';
+const BOOTSTRAPPED_ADMIN_EMAIL = 'afiqjacksonmusic@gmail.com';
+const DIPLOMA_CREATE_ROLES: UserRole[] = ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'FRONT_OFFICE'];
+const SKM_CREATE_ROLES: UserRole[] = ['MASTER_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE'];
+
+function formatStudentCreateError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : fallback;
+  let coreMessage = raw;
+  try {
+    const parsed = JSON.parse(raw) as { error?: unknown; path?: unknown };
+    if (typeof parsed.error === 'string' && parsed.error.trim()) {
+      coreMessage = parsed.path ? `${parsed.error} (path: ${String(parsed.path)})` : parsed.error;
+    }
+  } catch {
+    // Plain error message string
+  }
+
+  const lower = `${raw} ${coreMessage}`.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return `${coreMessage} — If this is a brand-new Student ID and your staff account is ACTIVE with an allowed role, ask a Master Admin to publish firestore.rules to Firestore database "${FIRESTORE_DB_ID}".`;
+  }
+  return coreMessage;
+}
 
 interface FolderQueuedFile {
   localId: string;
@@ -1062,6 +1090,50 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       setSaving(true);
       let parentCreated = false;
       try {
+        setUploadProgressText('Verifying active staff permissions...');
+        const authUser = auth.currentUser;
+        if (!authUser) {
+          setErrorMsg('Your sign-in session has expired. Please sign in again before creating a Diploma student.');
+          return;
+        }
+        if (!authUser.emailVerified) {
+          setErrorMsg(
+            `Your Google account (${authUser.email || currentUser.email}) does not have a verified email address. Firestore requires a verified email to create student records.`
+          );
+          return;
+        }
+        const isBootstrapped = authUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL && authUser.emailVerified;
+        if (!isBootstrapped) {
+          const liveProfile = await fetchLiveUserProfile(currentUser.uid);
+          if (!liveProfile) {
+            setErrorMsg(
+              `No staff profile found at users/${currentUser.uid}. Please ask a Master Admin to create and activate your account before creating Diploma students.`
+            );
+            return;
+          }
+          if (liveProfile.status !== 'ACTIVE') {
+            setErrorMsg(
+              `Your staff account (${liveProfile.email || currentUser.email}) is currently "${liveProfile.status}" in Firestore (users/${currentUser.uid}). Only ACTIVE staff can create Diploma students.`
+            );
+            return;
+          }
+          if (!DIPLOMA_CREATE_ROLES.includes(liveProfile.role)) {
+            setErrorMsg(
+              `Your live Firestore role (${liveProfile.role}) does not have permission to create Diploma students. Allowed roles: ${DIPLOMA_CREATE_ROLES.join(', ')}.`
+            );
+            return;
+          }
+        }
+
+        setUploadProgressText('Checking if Student ID already exists in Firestore...');
+        const existsInDb = await checkStudentDocExists('students_diploma', docId);
+        if (existsInDb) {
+          setErrorMsg(
+            `Student ID ${sid} already exists in Firestore. Use 'Match Existing Student' mode to attach scanned documents to this student.`
+          );
+          return;
+        }
+
         setUploadProgressText('Saving Diploma student record to Firestore...');
 
         const isUnassigned = !selectedDipProg;
@@ -1175,7 +1247,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         resetWorkspace();
         await onRefresh();
       } catch (err) {
-        const detail = err instanceof Error ? err.message : 'Failed to archive folder and save Diploma student.';
+        const detail = formatStudentCreateError(err, 'Failed to archive folder and save Diploma student.');
         setErrorMsg(
           parentCreated
             ? `Diploma student ${sid} was created, but attaching scanned files failed: ${detail}`
@@ -1216,6 +1288,50 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
       setSaving(true);
       let parentCreated = false;
       try {
+        setUploadProgressText('Verifying active staff permissions...');
+        const authUser = auth.currentUser;
+        if (!authUser) {
+          setErrorMsg('Your sign-in session has expired. Please sign in again before creating an SKM trainee.');
+          return;
+        }
+        if (!authUser.emailVerified) {
+          setErrorMsg(
+            `Your Google account (${authUser.email || currentUser.email}) does not have a verified email address. Firestore requires a verified email to create trainee records.`
+          );
+          return;
+        }
+        const isBootstrapped = authUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL && authUser.emailVerified;
+        if (!isBootstrapped) {
+          const liveProfile = await fetchLiveUserProfile(currentUser.uid);
+          if (!liveProfile) {
+            setErrorMsg(
+              `No staff profile found at users/${currentUser.uid}. Please ask a Master Admin to create and activate your account before creating SKM trainees.`
+            );
+            return;
+          }
+          if (liveProfile.status !== 'ACTIVE') {
+            setErrorMsg(
+              `Your staff account (${liveProfile.email || currentUser.email}) is currently "${liveProfile.status}" in Firestore (users/${currentUser.uid}). Only ACTIVE staff can create SKM trainees.`
+            );
+            return;
+          }
+          if (!SKM_CREATE_ROLES.includes(liveProfile.role)) {
+            setErrorMsg(
+              `Your live Firestore role (${liveProfile.role}) does not have permission to create SKM trainees. Allowed roles: ${SKM_CREATE_ROLES.join(', ')}.`
+            );
+            return;
+          }
+        }
+
+        setUploadProgressText('Checking if Student ID already exists in Firestore...');
+        const existsInDb = await checkStudentDocExists('students_skm', docId);
+        if (existsInDb) {
+          setErrorMsg(
+            `Student ID ${sid} already exists in Firestore. Use 'Match Existing Student' mode to attach scanned documents to this student.`
+          );
+          return;
+        }
+
         setUploadProgressText('Saving SKM trainee record to Firestore...');
 
         const isUnassigned = !selectedSkmProg;
@@ -1336,7 +1452,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         resetWorkspace();
         await onRefresh();
       } catch (err) {
-        const detail = err instanceof Error ? err.message : 'Failed to archive folder and save SKM trainee.';
+        const detail = formatStudentCreateError(err, 'Failed to archive folder and save SKM trainee.');
         setErrorMsg(
           parentCreated
             ? `SKM trainee ${sid} was created, but attaching scanned files failed: ${detail}`
@@ -2363,6 +2479,13 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
                 <div className="text-slate-500">Projected End</div>
                 <div className="font-mono font-semibold text-slate-900">{computedSkmEnd || '-'}</div>
               </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded flex items-start gap-2 text-xs text-rose-900">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
             </div>
           )}
 
