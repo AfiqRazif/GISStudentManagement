@@ -77,6 +77,18 @@ const BOOTSTRAPPED_ADMIN_EMAIL = 'afiqjacksonmusic@gmail.com';
 const DIPLOMA_CREATE_ROLES: UserRole[] = ['MASTER_ADMIN', 'DIPLOMA_ADMIN', 'FRONT_OFFICE'];
 const SKM_CREATE_ROLES: UserRole[] = ['MASTER_ADMIN', 'SKM_ADMIN', 'SKM_COORDINATOR', 'FRONT_OFFICE'];
 
+function normalizeGender(raw: unknown): 'MALE' | 'FEMALE' {
+  const v = String(raw ?? '').trim().toUpperCase();
+  if (v === 'FEMALE' || v === 'F' || v === 'PEREMPUAN') return 'FEMALE';
+  return 'MALE';
+}
+
+function normalizeOkuStatus(raw: unknown): 'YES' | 'NO' {
+  const v = String(raw ?? '').trim().toUpperCase();
+  if (v === 'YES' || v === 'Y' || v === 'YA') return 'YES';
+  return 'NO';
+}
+
 function formatStudentCreateError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : fallback;
   let coreMessage = raw;
@@ -500,11 +512,11 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         const inferredGen = inferGenderFromNric(extracted.nricOrPassport);
         if (extracted.dob) setDob(extracted.dob);
         else if (inferredDob) setDob(inferredDob);
-        if (extracted.gender) setGender(extracted.gender);
-        else if (inferredGen) setGender(inferredGen);
+        if (extracted.gender) setGender(normalizeGender(extracted.gender));
+        else if (inferredGen) setGender(normalizeGender(inferredGen));
       } else {
         if (extracted.dob) setDob(extracted.dob);
-        if (extracted.gender) setGender(extracted.gender);
+        if (extracted.gender) setGender(normalizeGender(extracted.gender));
       }
 
       if (extracted.nationality) setNationality(extracted.nationality);
@@ -525,7 +537,7 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
 
       if (extracted.academicQual) setAcademicQual(extracted.academicQual);
       if (extracted.spmCredits > 0) setSpmCredits(extracted.spmCredits);
-      setOkuStatus(extracted.okuStatus);
+      setOkuStatus(normalizeOkuStatus(extracted.okuStatus));
       setOkuDetails(extracted.okuDetails);
 
       if (extracted.fundingMode) {
@@ -1142,8 +1154,8 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
           ? Math.max(0, Math.min(20, Math.round(spmCredits)))
           : 3;
 
-        const safeDipGender: 'MALE' | 'FEMALE' = gender === 'FEMALE' ? 'FEMALE' : 'MALE';
-        const safeDipOkuStatus: 'NO' | 'YES' = okuStatus === 'YES' ? 'YES' : 'NO';
+        const safeDipGender: 'MALE' | 'FEMALE' = normalizeGender(gender);
+        const safeDipOkuStatus: 'NO' | 'YES' = normalizeOkuStatus(okuStatus);
         const safeDipDateStart = String(dipDateStart || '').slice(0, 40);
         const safeDipExpectedEnd = String(computedDipEnd || dipDateStart || '').slice(0, 40);
         const safeApprovedLoan =
@@ -1358,25 +1370,27 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
             ? Math.round(parsedYear)
             : new Date().getFullYear();
 
-        const safeSkmGender: 'MALE' | 'FEMALE' = gender === 'FEMALE' ? 'FEMALE' : 'MALE';
-        const safeSkmOkuStatus: 'NO' | 'YES' = okuStatus === 'YES' ? 'YES' : 'NO';
+        const safeSkmGender: 'MALE' | 'FEMALE' = normalizeGender(gender);
+        const safeSkmOkuStatus: 'NO' | 'YES' = normalizeOkuStatus(okuStatus);
         const safeSkmPtpkStatus: 'PTPK' | 'CASH' = ptpkStatus === 'PTPK' ? 'PTPK' : 'CASH';
         const safeSkmDateStart = String(skmDateStart || '').slice(0, 40);
         const safeSkmLiStart = String(computedLiStart || skmDateStart || '').slice(0, 40);
         const safeSkmProjectedEnd = String(computedSkmEnd || skmDateStart || '').slice(0, 40);
-        const safeClassroomMonths = isUnassigned
-          ? 0
-          : Math.min(60, Math.max(0, Number(selectedSkmProg.classroomMonths) || 0));
-        const safeLiMonths = isUnassigned
-          ? 0
-          : Math.min(36, Math.max(0, Number(selectedSkmProg.liMonths) || 0));
-        const safeSkmRegFee = isUnassigned ? 0 : Math.max(0, Number(skmRegFee) || 0);
-        const safeSkmUniformFee = isUnassigned ? 0 : Math.max(0, Number(selectedSkmProg.uniformFee) || 0);
-        const safeSkmTuitionFee = isUnassigned ? 0 : Math.max(0, Number(selectedSkmProg.tuitionFee) || 0);
-        const safeApprovedPtpkAmount =
-          safeSkmPtpkStatus === 'PTPK' && selectedSkmProg
-            ? Math.max(0, Number(selectedSkmProg.tuitionFee) || 0)
-            : 0;
+        const safeClassroomMonths = Math.min(
+          60,
+          Math.max(0, Math.round(Number(isUnassigned ? 0 : selectedSkmProg.classroomMonths) || 0))
+        );
+        const safeLiMonths = Math.min(
+          36,
+          Math.max(0, Math.round(Number(isUnassigned ? 0 : selectedSkmProg.liMonths) || 0))
+        );
+        const safeSkmRegFee = Math.max(0, Number(isUnassigned ? 0 : skmRegFee) || 0);
+        const safeSkmUniformFee = Math.max(0, Number(isUnassigned ? 0 : selectedSkmProg.uniformFee) || 0);
+        const safeSkmTuitionFee = Math.max(0, Number(isUnassigned ? 0 : selectedSkmProg.tuitionFee) || 0);
+        const safeApprovedPtpkAmount = Math.max(
+          0,
+          Number(safeSkmPtpkStatus === 'PTPK' && selectedSkmProg ? selectedSkmProg.tuitionFee : 0) || 0
+        );
 
         const record: Omit<SkmTrainee, 'createdAt' | 'updatedAt'> = {
           id: docId,

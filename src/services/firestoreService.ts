@@ -356,26 +356,31 @@ const DOC_CHECKLIST_KEYS = [
   'cimbStatementPtpk1', 'cimbStatementPtptn1', 'attachments',
 ];
 
+function ruleIssue(key: string, val: unknown, reason?: string): string {
+  const base = `[Rule violation on field "${key}": got ${formatDiagValue(val)}`;
+  return reason ? `${base} — ${reason}]` : `${base}]`;
+}
+
 function validateChecklistDiagnostics(dc: unknown, issues: string[]): void {
   if (!dc || typeof dc !== 'object' || Array.isArray(dc)) {
-    issues.push(`documentChecklist = ${formatDiagValue(dc)} (expected map)`);
+    issues.push(ruleIssue('documentChecklist', dc, 'expected map'));
     return;
   }
   const map = dc as Record<string, unknown>;
   for (const key of DOC_CHECKLIST_KEYS) {
     if (!(key in map)) {
-      issues.push(`documentChecklist.${key} is missing`);
+      issues.push(ruleIssue(`documentChecklist.${key}`, undefined, 'missing required key'));
     } else if (key === 'attachments') {
       if (!Array.isArray(map[key]) || map[key].length > 30) {
-        issues.push(`documentChecklist.attachments = ${formatDiagValue(map[key])} (expected list <= 30)`);
+        issues.push(ruleIssue('documentChecklist.attachments', map[key], 'expected list <= 30'));
       }
     } else if (typeof map[key] !== 'boolean') {
-      issues.push(`documentChecklist.${key} = ${formatDiagValue(map[key])} (expected boolean)`);
+      issues.push(ruleIssue(`documentChecklist.${key}`, map[key], 'expected boolean'));
     }
   }
   for (const key of Object.keys(map)) {
     if (!DOC_CHECKLIST_KEYS.includes(key)) {
-      issues.push(`documentChecklist.${key} is unexpected key`);
+      issues.push(ruleIssue(`documentChecklist.${key}`, map[key], 'unexpected key'));
     }
   }
 }
@@ -389,14 +394,14 @@ function checkBoundedString(
 ): void {
   const val = data[key];
   if (typeof val !== 'string') {
-    issues.push(`${key} = ${formatDiagValue(val)} (expected string)`);
+    issues.push(ruleIssue(key, val, 'expected string'));
     return;
   }
   if (requiredNonEmpty && val.length === 0) {
-    issues.push(`${key} = "" (must be non-empty)`);
+    issues.push(ruleIssue(key, val, 'must be non-empty'));
   }
   if (val.length > maxLen) {
-    issues.push(`${key} length ${val.length} > max ${maxLen}`);
+    issues.push(ruleIssue(key, val, `length ${val.length} > max ${maxLen}`));
   }
 }
 
@@ -410,17 +415,17 @@ function checkNumberRange(
 ): void {
   const val = data[key];
   if (typeof val !== 'number' || !Number.isFinite(val)) {
-    issues.push(`${key} = ${formatDiagValue(val)} (expected finite number)`);
+    issues.push(ruleIssue(key, val, 'expected finite number'));
     return;
   }
   if (mustBeInt && !Number.isInteger(val)) {
-    issues.push(`${key} = ${val} (expected integer)`);
+    issues.push(ruleIssue(key, val, 'expected integer'));
   }
   if (val < min) {
-    issues.push(`${key} = ${val} (< min ${min})`);
+    issues.push(ruleIssue(key, val, `must be >= ${min}`));
   }
   if (max !== null && val > max) {
-    issues.push(`${key} = ${val} (> max ${max})`);
+    issues.push(ruleIssue(key, val, `must be <= ${max}`));
   }
 }
 
@@ -432,7 +437,7 @@ function checkEnum(
 ): void {
   const val = data[key];
   if (typeof val !== 'string' || !allowed.includes(val)) {
-    issues.push(`${key} = ${formatDiagValue(val)} (allowed: ${allowed.join('|')})`);
+    issues.push(ruleIssue(key, val, `allowed: ${allowed.join('|')}`));
   }
 }
 
@@ -444,7 +449,7 @@ function diagnoseDiplomaStudentRuleViolations(
 ): string[] {
   const issues: string[] = [];
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) {
-    issues.push(`docId = ${formatDiagValue(docId)} (invalid ID pattern/length)`);
+    issues.push(ruleIssue('docId', docId, 'invalid ID pattern/length'));
   }
 
   const requiredKeys = [
@@ -464,10 +469,10 @@ function diagnoseDiplomaStudentRuleViolations(
   ];
 
   for (const key of requiredKeys) {
-    if (!(key in data)) issues.push(`missing required key "${key}"`);
+    if (!(key in data)) issues.push(ruleIssue(key, undefined, 'missing required key'));
   }
   for (const key of Object.keys(data)) {
-    if (!allowedKeys.includes(key)) issues.push(`unexpected key "${key}"`);
+    if (!allowedKeys.includes(key)) issues.push(ruleIssue(key, data[key], 'unexpected key'));
   }
 
   checkBoundedString(data, 'studentId', 40, true, issues);
@@ -501,20 +506,20 @@ function diagnoseDiplomaStudentRuleViolations(
   checkNumberRange(data, 'scholarshipAmount', 0, null, false, issues);
   for (const mapKey of ['guardian', 'balances', 'appeals', 'hostel']) {
     if (!data[mapKey] || typeof data[mapKey] !== 'object' || Array.isArray(data[mapKey])) {
-      issues.push(`${mapKey} = ${formatDiagValue(data[mapKey])} (expected map)`);
+      issues.push(ruleIssue(mapKey, data[mapKey], 'expected map'));
     }
   }
   if (!Array.isArray(data.subjects) || data.subjects.length > 40) {
-    issues.push(`subjects = ${formatDiagValue(data.subjects)} (expected list <= 40)`);
+    issues.push(ruleIssue('subjects', data.subjects, 'expected list <= 40'));
   }
   if ('documentChecklist' in data) validateChecklistDiagnostics(data.documentChecklist, issues);
   if ('programmeNeedsReview' in data && typeof data.programmeNeedsReview !== 'boolean') {
-    issues.push(`programmeNeedsReview = ${formatDiagValue(data.programmeNeedsReview)} (expected boolean)`);
+    issues.push(ruleIssue('programmeNeedsReview', data.programmeNeedsReview, 'expected boolean'));
   }
   if ('programmeReviewNote' in data) checkBoundedString(data, 'programmeReviewNote', 300, false, issues);
   checkBoundedString(data, 'createdBy', 128, true, issues);
   if (isNew && authUid && data.createdBy !== authUid) {
-    issues.push(`createdBy = ${formatDiagValue(data.createdBy)} (!== auth.currentUser.uid "${authUid}")`);
+    issues.push(ruleIssue('createdBy', data.createdBy, `must equal auth.currentUser.uid "${authUid}"`));
   }
 
   return issues;
@@ -528,7 +533,7 @@ function diagnoseSkmTraineeRuleViolations(
 ): string[] {
   const issues: string[] = [];
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(docId)) {
-    issues.push(`docId = ${formatDiagValue(docId)} (invalid ID pattern/length)`);
+    issues.push(ruleIssue('docId', docId, 'invalid ID pattern/length'));
   }
 
   const requiredKeys = [
@@ -548,10 +553,10 @@ function diagnoseSkmTraineeRuleViolations(
   ];
 
   for (const key of requiredKeys) {
-    if (!(key in data)) issues.push(`missing required key "${key}"`);
+    if (!(key in data)) issues.push(ruleIssue(key, undefined, 'missing required key'));
   }
   for (const key of Object.keys(data)) {
-    if (!allowedKeys.includes(key)) issues.push(`unexpected key "${key}"`);
+    if (!allowedKeys.includes(key)) issues.push(ruleIssue(key, data[key], 'unexpected key'));
   }
 
   checkBoundedString(data, 'studentId', 60, true, issues);
@@ -586,22 +591,22 @@ function diagnoseSkmTraineeRuleViolations(
   checkBoundedString(data, 'feeScheduleVersion', 120, false, issues);
   for (const mapKey of ['hostCompany', 'guardian', 'balances', 'appeals', 'hostel']) {
     if (!data[mapKey] || typeof data[mapKey] !== 'object' || Array.isArray(data[mapKey])) {
-      issues.push(`${mapKey} = ${formatDiagValue(data[mapKey])} (expected map)`);
+      issues.push(ruleIssue(mapKey, data[mapKey], 'expected map'));
     }
   }
   if (!Array.isArray(data.competencies) || data.competencies.length > 40) {
-    issues.push(`competencies = ${formatDiagValue(data.competencies)} (expected list <= 40)`);
+    issues.push(ruleIssue('competencies', data.competencies, 'expected list <= 40'));
   }
   if ('documentChecklist' in data) validateChecklistDiagnostics(data.documentChecklist, issues);
   if ('programmeNeedsReview' in data && typeof data.programmeNeedsReview !== 'boolean') {
-    issues.push(`programmeNeedsReview = ${formatDiagValue(data.programmeNeedsReview)} (expected boolean)`);
+    issues.push(ruleIssue('programmeNeedsReview', data.programmeNeedsReview, 'expected boolean'));
   }
   if ('programmeReviewNote' in data) checkBoundedString(data, 'programmeReviewNote', 300, false, issues);
   if ('assignedPpUid' in data) checkBoundedString(data, 'assignedPpUid', 128, false, issues);
   if ('assignedPpName' in data) checkBoundedString(data, 'assignedPpName', 160, false, issues);
   checkBoundedString(data, 'createdBy', 128, true, issues);
   if (isNew && authUid && data.createdBy !== authUid) {
-    issues.push(`createdBy = ${formatDiagValue(data.createdBy)} (!== auth.currentUser.uid "${authUid}")`);
+    issues.push(ruleIssue('createdBy', data.createdBy, `must equal auth.currentUser.uid "${authUid}"`));
   }
 
   return issues;
@@ -641,7 +646,7 @@ export async function upsertDiplomaStudent(
       );
       if (issues.length > 0) {
         const baseMsg = error instanceof Error ? error.message : String(error);
-        enrichedError = new Error(`${baseMsg} | Invalid field(s): ${issues.join('; ')}`);
+        enrichedError = new Error(`${baseMsg} ${issues.join(' ')}`);
       }
     }
     handleFirestoreError(enrichedError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
@@ -758,7 +763,7 @@ export async function upsertSkmTrainee(
       );
       if (issues.length > 0) {
         const baseMsg = error instanceof Error ? error.message : String(error);
-        enrichedError = new Error(`${baseMsg} | Invalid field(s): ${issues.join('; ')}`);
+        enrichedError = new Error(`${baseMsg} ${issues.join(' ')}`);
       }
     }
     handleFirestoreError(enrichedError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
