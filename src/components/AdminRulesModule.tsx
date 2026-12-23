@@ -31,12 +31,40 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
   const [extracting, setExtracting] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [togglingLegacyKey, setTogglingLegacyKey] = useState<string | null>(null);
+  const [addingLegacyScheduleId, setAddingLegacyScheduleId] = useState<string | null>(null);
+  const [savingLegacy, setSavingLegacy] = useState(false);
+  const [legacyDipDraft, setLegacyDipDraft] = useState<DiplomaProgrammeRule>({
+    code: '',
+    shortCode: '',
+    name: '',
+    mqaCode: '',
+    originalTuition: 0,
+    promoTuition: 0,
+    semesters: 9,
+    uniformFee: 0,
+    minSpmCredits: 3,
+    isLegacy: true,
+  });
+  const [legacySkmDraft, setLegacySkmDraft] = useState<SkmProgrammeRule>({
+    code: '',
+    name: '',
+    nossCode: '',
+    tahap: '3',
+    tuitionFee: 0,
+    classroomMonths: 9,
+    liMonths: 3,
+    uniformFee: 0,
+    minAge: 15,
+    requireNonOku: false,
+    isLegacy: true,
+  });
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
   // Staging state for AI extracted data
   const [stagedCalendar, setStagedCalendar] = useState<Omit<AcademicCalendarConfig, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'> | null>(null);
   const [stagedFee, setStagedFee] = useState<Omit<FeeScheduleConfig, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'> | null>(null);
+  const isMasterAdmin = currentUser.role === 'MASTER_ADMIN';
 
   const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -222,6 +250,169 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
     }
   };
 
+  const openLegacyForm = (sched: FeeScheduleConfig) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setAddingLegacyScheduleId(sched.id);
+    if (sched.track === 'DIPLOMA') {
+      setLegacyDipDraft({
+        code: '',
+        shortCode: '',
+        name: '',
+        mqaCode: '',
+        originalTuition: 0,
+        promoTuition: 0,
+        semesters: 9,
+        uniformFee: 0,
+        minSpmCredits: 3,
+        isLegacy: true,
+      });
+    } else {
+      setLegacySkmDraft({
+        code: '',
+        name: '',
+        nossCode: '',
+        tahap: '3',
+        tuitionFee: 0,
+        classroomMonths: 9,
+        liMonths: 3,
+        uniformFee: 0,
+        minAge: 15,
+        requireNonOku: false,
+        isLegacy: true,
+      });
+    }
+  };
+
+  const handleSaveLegacyDiploma = async (sched: FeeScheduleConfig) => {
+    if (!isMasterAdmin) return;
+    const code = legacyDipDraft.code.trim().toUpperCase();
+    const shortCode = legacyDipDraft.shortCode.trim().toUpperCase();
+    const name = legacyDipDraft.name.trim();
+    const mqaCode = legacyDipDraft.mqaCode.trim();
+
+    if (!code || !shortCode || !name) {
+      setErrorMsg('Please fill in Code, Short Acronym, and Programme Name for the legacy Diploma programme.');
+      return;
+    }
+
+    const existing = sched.programmes as DiplomaProgrammeRule[];
+    if (existing.length >= 50) {
+      setErrorMsg('This fee schedule has reached the maximum of 50 programmes.');
+      return;
+    }
+    if (existing.some((p) => p.code.trim().toUpperCase() === code)) {
+      setErrorMsg(`Programme code "${code}" already exists in ${sched.versionCode}.`);
+      return;
+    }
+    if (existing.some((p) => p.shortCode.trim().toUpperCase() === shortCode)) {
+      setErrorMsg(`Short acronym "${shortCode}" already exists in ${sched.versionCode}.`);
+      return;
+    }
+
+    const newProg: DiplomaProgrammeRule = {
+      code,
+      shortCode,
+      name,
+      mqaCode,
+      originalTuition: Math.max(0, Number(legacyDipDraft.originalTuition) || 0),
+      promoTuition: Math.max(0, Number(legacyDipDraft.promoTuition) || 0),
+      semesters: Math.max(1, Math.round(Number(legacyDipDraft.semesters) || 9)),
+      uniformFee: Math.max(0, Number(legacyDipDraft.uniformFee) || 0),
+      minSpmCredits: Math.max(0, Math.round(Number(legacyDipDraft.minSpmCredits) || 3)),
+      isLegacy: true,
+    };
+
+    setSavingLegacy(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const nextProgrammes = [...existing, newProg];
+      await updateFeeScheduleProgrammes(sched.id, nextProgrammes);
+      await logAuditAction({
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        actorRole: currentUser.role,
+        action: 'ADD_LEGACY_PROGRAMME',
+        targetCollection: 'config_fee_schedules',
+        targetId: sched.id,
+        summary: `Added legacy Diploma programme ${code} (${shortCode} — ${name}) to ${sched.versionCode}.`,
+      });
+      setAddingLegacyScheduleId(null);
+      setSuccessMsg(
+        `Added legacy Diploma programme ${code} (${shortCode} — ${name}) as LEGACY / CLOSED. It is now available for migration and bulk mapping.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to add legacy Diploma programme.');
+    } finally {
+      setSavingLegacy(false);
+    }
+  };
+
+  const handleSaveLegacySkm = async (sched: FeeScheduleConfig) => {
+    if (!isMasterAdmin) return;
+    const code = legacySkmDraft.code.trim().toUpperCase();
+    const name = legacySkmDraft.name.trim();
+    const nossCode = legacySkmDraft.nossCode.trim();
+    const tahap = legacySkmDraft.tahap.trim() || '3';
+
+    if (!code || !name) {
+      setErrorMsg('Please fill in Code and Programme Name for the legacy SKM programme.');
+      return;
+    }
+
+    const existing = sched.programmes as SkmProgrammeRule[];
+    if (existing.length >= 50) {
+      setErrorMsg('This fee schedule has reached the maximum of 50 programmes.');
+      return;
+    }
+    if (existing.some((p) => p.code.trim().toUpperCase() === code)) {
+      setErrorMsg(`Programme code "${code}" already exists in ${sched.versionCode}.`);
+      return;
+    }
+
+    const newProg: SkmProgrammeRule = {
+      code,
+      name,
+      nossCode,
+      tahap,
+      tuitionFee: Math.max(0, Number(legacySkmDraft.tuitionFee) || 0),
+      classroomMonths: Math.max(0, Math.round(Number(legacySkmDraft.classroomMonths) || 0)),
+      liMonths: Math.max(0, Math.round(Number(legacySkmDraft.liMonths) || 0)),
+      uniformFee: Math.max(0, Number(legacySkmDraft.uniformFee) || 0),
+      minAge: Math.max(13, Math.round(Number(legacySkmDraft.minAge) || 15)),
+      requireNonOku: Boolean(legacySkmDraft.requireNonOku),
+      isLegacy: true,
+    };
+
+    setSavingLegacy(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const nextProgrammes = [...existing, newProg];
+      await updateFeeScheduleProgrammes(sched.id, nextProgrammes);
+      await logAuditAction({
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        actorRole: currentUser.role,
+        action: 'ADD_LEGACY_PROGRAMME',
+        targetCollection: 'config_fee_schedules',
+        targetId: sched.id,
+        summary: `Added legacy SKM programme ${code} (${name}) to ${sched.versionCode}.`,
+      });
+      setAddingLegacyScheduleId(null);
+      setSuccessMsg(
+        `Added legacy SKM programme ${code} (${name}) as LEGACY / CLOSED. It is now available for migration and bulk mapping.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to add legacy SKM programme.');
+    } finally {
+      setSavingLegacy(false);
+    }
+  };
+
   const updateStagedSemester = (idx: number, field: keyof CalendarSemesterBlock, val: string) => {
     if (!stagedCalendar) return;
     const next = [...stagedCalendar.semesters];
@@ -242,7 +433,7 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start">
           <button
             type="button"
-            onClick={() => { setActiveTab('CALENDAR'); setStagedFee(null); setErrorMsg(''); setSuccessMsg(''); }}
+            onClick={() => { setActiveTab('CALENDAR'); setStagedFee(null); setAddingLegacyScheduleId(null); setErrorMsg(''); setSuccessMsg(''); }}
             className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
               activeTab === 'CALENDAR' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -251,7 +442,7 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => { setActiveTab('DIPLOMA_FEE'); setStagedCalendar(null); setStagedFee(null); setErrorMsg(''); setSuccessMsg(''); }}
+            onClick={() => { setActiveTab('DIPLOMA_FEE'); setStagedCalendar(null); setStagedFee(null); setAddingLegacyScheduleId(null); setErrorMsg(''); setSuccessMsg(''); }}
             className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
               activeTab === 'DIPLOMA_FEE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -260,7 +451,7 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => { setActiveTab('SKM_FEE'); setStagedCalendar(null); setStagedFee(null); setErrorMsg(''); setSuccessMsg(''); }}
+            onClick={() => { setActiveTab('SKM_FEE'); setStagedCalendar(null); setStagedFee(null); setAddingLegacyScheduleId(null); setErrorMsg(''); setSuccessMsg(''); }}
             className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap cursor-pointer ${
               activeTab === 'SKM_FEE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -671,10 +862,22 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                   <span className="font-semibold text-sm text-slate-900 font-mono">{sched.versionCode}</span>
                   <span className="text-xs text-slate-500 ml-2">· {sched.effectiveLabel}</span>
                 </div>
-                <div className="text-xs text-slate-700 tabular-nums">
-                  Reg Fee: <span className="font-semibold">{formatRM(sched.registrationFee)}</span>
-                  <span className="mx-2 text-slate-300">|</span>
-                  {sched.incentiveName}: <span className="font-semibold">{formatRM(sched.incentiveAmount)}</span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="text-xs text-slate-700 tabular-nums">
+                    Reg Fee: <span className="font-semibold">{formatRM(sched.registrationFee)}</span>
+                    <span className="mx-2 text-slate-300">|</span>
+                    {sched.incentiveName}: <span className="font-semibold">{formatRM(sched.incentiveAmount)}</span>
+                  </div>
+                  {isMasterAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => openLegacyForm(sched)}
+                      disabled={savingLegacy}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded hover:bg-slate-200 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Legacy / Historical Programme
+                    </button>
+                  )}
                 </div>
               </div>
               <p className="text-xs text-slate-600 mt-2">{sched.incentiveNotes}</p>
@@ -728,6 +931,116 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                         </tr>
                       );
                     })}
+                    {isMasterAdmin && addingLegacyScheduleId === sched.id && (
+                      <>
+                        <tr className="bg-amber-50/70 border-t border-amber-200">
+                          <td className="py-2 px-2">
+                            <input
+                              type="text"
+                              placeholder="D-OLD1"
+                              value={legacyDipDraft.code}
+                              onChange={(e) => setLegacyDipDraft({ ...legacyDipDraft, code: e.target.value })}
+                              className="w-20 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2">
+                            <input
+                              type="text"
+                              placeholder="DLM"
+                              value={legacyDipDraft.shortCode}
+                              onChange={(e) => setLegacyDipDraft({ ...legacyDipDraft, shortCode: e.target.value })}
+                              className="w-16 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2">
+                            <input
+                              type="text"
+                              placeholder="Historical Diploma Programme Name"
+                              value={legacyDipDraft.name}
+                              onChange={(e) => setLegacyDipDraft({ ...legacyDipDraft, name: e.target.value })}
+                              className="w-56 px-2 py-1 border border-slate-300 rounded bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2">
+                            <input
+                              type="text"
+                              placeholder="MQA/FA0000"
+                              value={legacyDipDraft.mqaCode}
+                              onChange={(e) => setLegacyDipDraft({ ...legacyDipDraft, mqaCode: e.target.value })}
+                              className="w-28 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              value={legacyDipDraft.originalTuition}
+                              onChange={(e) => setLegacyDipDraft({ ...legacyDipDraft, originalTuition: Number(e.target.value) })}
+                              className="w-24 px-2 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              value={legacyDipDraft.promoTuition}
+                              onChange={(e) => setLegacyDipDraft({ ...legacyDipDraft, promoTuition: Number(e.target.value) })}
+                              className="w-24 px-2 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <input
+                              type="number"
+                              min={1}
+                              value={legacyDipDraft.semesters}
+                              onChange={(e) => setLegacyDipDraft({ ...legacyDipDraft, semesters: Number(e.target.value) })}
+                              className="w-14 px-2 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              value={legacyDipDraft.uniformFee}
+                              onChange={(e) => setLegacyDipDraft({ ...legacyDipDraft, uniformFee: Number(e.target.value) })}
+                              className="w-20 px-2 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-center">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-semibold whitespace-nowrap">
+                              LEGACY / CLOSED
+                            </span>
+                          </td>
+                        </tr>
+                        <tr className="bg-amber-50/70 border-b border-amber-200">
+                          <td colSpan={9} className="py-2 px-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-600">
+                                Locked as <strong>LEGACY / CLOSED</strong> — available for Excel migration and bulk mapping, hidden from new intake registration.
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setAddingLegacyScheduleId(null)}
+                                  disabled={savingLegacy}
+                                  className="px-3 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveLegacyDiploma(sched)}
+                                  disabled={savingLegacy}
+                                  className="px-3.5 py-1 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                                >
+                                  {savingLegacy ? 'Saving...' : 'Save Legacy Programme'}
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      </>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -745,8 +1058,20 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                   <span className="font-semibold text-sm text-slate-900 font-mono">{sched.versionCode}</span>
                   <span className="text-xs text-slate-500 ml-2">· {sched.effectiveLabel}</span>
                 </div>
-                <div className="text-xs text-slate-700 tabular-nums">
-                  One-time Reg Fee: <span className="font-semibold">{formatRM(sched.registrationFee)}</span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="text-xs text-slate-700 tabular-nums">
+                    One-time Reg Fee: <span className="font-semibold">{formatRM(sched.registrationFee)}</span>
+                  </div>
+                  {isMasterAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => openLegacyForm(sched)}
+                      disabled={savingLegacy}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded hover:bg-slate-200 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Legacy / Historical Programme
+                    </button>
+                  )}
                 </div>
               </div>
               <p className="text-xs text-slate-600 mt-2">{sched.incentiveNotes}</p>
@@ -802,6 +1127,143 @@ export const AdminRulesModule: React.FC<AdminRulesModuleProps> = ({
                         </tr>
                       );
                     })}
+                    {isMasterAdmin && addingLegacyScheduleId === sched.id && (
+                      <>
+                        <tr className="bg-amber-50/70 border-t border-amber-200">
+                          <td className="py-2 px-2">
+                            <input
+                              type="text"
+                              placeholder="S-OLD1"
+                              value={legacySkmDraft.code}
+                              onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, code: e.target.value })}
+                              className="w-20 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2">
+                            <input
+                              type="text"
+                              placeholder="Historical SKM Programme Name"
+                              value={legacySkmDraft.name}
+                              onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, name: e.target.value })}
+                              className="w-56 px-2 py-1 border border-slate-300 rounded bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2">
+                            <input
+                              type="text"
+                              placeholder="NOSS Code"
+                              value={legacySkmDraft.nossCode}
+                              onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, nossCode: e.target.value })}
+                              className="w-28 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2">
+                            <input
+                              type="text"
+                              placeholder="3"
+                              value={legacySkmDraft.tahap}
+                              onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, tahap: e.target.value })}
+                              className="w-16 px-2 py-1 border border-slate-300 rounded bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              value={legacySkmDraft.tuitionFee}
+                              onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, tuitionFee: Number(e.target.value) })}
+                              className="w-24 px-2 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                title="Classroom Months (X)"
+                                aria-label="Classroom Months (X)"
+                                value={legacySkmDraft.classroomMonths}
+                                onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, classroomMonths: Number(e.target.value) })}
+                                className="w-12 px-1.5 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                              />
+                              <span className="text-slate-400">+</span>
+                              <input
+                                type="number"
+                                min={0}
+                                title="LI Months (Y)"
+                                aria-label="LI Months (Y)"
+                                value={legacySkmDraft.liMonths}
+                                onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, liMonths: Number(e.target.value) })}
+                                className="w-12 px-1.5 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                              />
+                            </div>
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              value={legacySkmDraft.uniformFee}
+                              onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, uniformFee: Number(e.target.value) })}
+                              className="w-20 px-2 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                            />
+                          </td>
+                          <td className="py-2 px-2 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                                <span>Age</span>
+                                <input
+                                  type="number"
+                                  min={13}
+                                  value={legacySkmDraft.minAge}
+                                  onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, minAge: Number(e.target.value) })}
+                                  className="w-12 px-1.5 py-1 border border-slate-300 rounded text-right font-mono bg-white"
+                                />
+                              </label>
+                              <label className="inline-flex items-center gap-1 text-[11px] text-slate-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={legacySkmDraft.requireNonOku}
+                                  onChange={(e) => setLegacySkmDraft({ ...legacySkmDraft, requireNonOku: e.target.checked })}
+                                />
+                                <span>Non-OKU</span>
+                              </label>
+                            </div>
+                          </td>
+                          <td className="py-2 px-2 text-center">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-semibold whitespace-nowrap">
+                              LEGACY / CLOSED
+                            </span>
+                          </td>
+                        </tr>
+                        <tr className="bg-amber-50/70 border-b border-amber-200">
+                          <td colSpan={9} className="py-2 px-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-600">
+                                Locked as <strong>LEGACY / CLOSED</strong> — available for Excel migration and bulk mapping, hidden from new intake registration.
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setAddingLegacyScheduleId(null)}
+                                  disabled={savingLegacy}
+                                  className="px-3 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveLegacySkm(sched)}
+                                  disabled={savingLegacy}
+                                  className="px-3.5 py-1 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                                >
+                                  {savingLegacy ? 'Saving...' : 'Save Legacy Programme'}
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      </>
+                    )}
                   </tbody>
                 </table>
               </div>
