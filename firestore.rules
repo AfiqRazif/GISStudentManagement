@@ -285,6 +285,17 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidDiplomaBulkPatch(data, keys) {
+      return (!keys.hasAny(['academicStatus']) || data.academicStatus in ['MIGRATION_STAGING', 'ACTIVE_GIS', 'ACTIVE_PRACTICAL', 'COMPLETED_PRACTICAL', 'DEFERRED', 'ITQ', 'QUIT', 'MIA', 'COMPLETED'])
+        && (!keys.hasAny(['programmeCode']) || isBoundedString(data.programmeCode, 60))
+        && (!keys.hasAny(['programmeName']) || isBoundedString(data.programmeName, 250))
+        && (!keys.hasAny(['mqaCode']) || isBoundedString(data.mqaCode, 80))
+        && (!keys.hasAny(['intakeSession']) || isBoundedString(data.intakeSession, 60))
+        && (!keys.hasAny(['expectedEndDate']) || isBoundedString(data.expectedEndDate, 40))
+        && (!keys.hasAny(['programmeNeedsReview']) || data.programmeNeedsReview is bool)
+        && (!keys.hasAny(['programmeReviewNote']) || isBoundedString(data.programmeReviewNote, 300));
+    }
+
     function isValidDocumentChecklist(dc) {
       return dc is map
         && dc.keys().hasAll([
@@ -383,6 +394,21 @@ service cloud.firestore {
       && isNonEmptyString(data.createdBy, 128)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
+    }
+
+    function isValidSkmBulkPatch(data, keys) {
+      return (!keys.hasAny(['trainingStatus']) || data.trainingStatus in ['MIGRATION_STAGING', 'ACTIVE_GIS', 'ACTIVE_LI', 'TRAINING_ENDED', 'MIA', 'MC', 'ITQ', 'QUIT', 'COMPLETE', 'FAILED_REPEAT'])
+        && (!keys.hasAny(['programmeCode']) || isBoundedString(data.programmeCode, 60))
+        && (!keys.hasAny(['programmeName']) || isBoundedString(data.programmeName, 250))
+        && (!keys.hasAny(['nossCode']) || isBoundedString(data.nossCode, 120))
+        && (!keys.hasAny(['tahap']) || isBoundedString(data.tahap, 40))
+        && (!keys.hasAny(['classroomMonths']) || (data.classroomMonths is number && data.classroomMonths >= 0 && data.classroomMonths <= 60))
+        && (!keys.hasAny(['liMonths']) || (data.liMonths is number && data.liMonths >= 0 && data.liMonths <= 36))
+        && (!keys.hasAny(['batchNumber']) || isBoundedString(data.batchNumber, 60))
+        && (!keys.hasAny(['assignedPpUid']) || isBoundedString(data.assignedPpUid, 128))
+        && (!keys.hasAny(['assignedPpName']) || isBoundedString(data.assignedPpName, 160))
+        && (!keys.hasAny(['programmeNeedsReview']) || data.programmeNeedsReview is bool)
+        && (!keys.hasAny(['programmeReviewNote']) || isBoundedString(data.programmeReviewNote, 300));
     }
 
     function isValidSkmCohortBatch(data) {
@@ -569,6 +595,13 @@ service cloud.firestore {
           ((isFrontOfficeDiploma() || isDiplomaAdmin())
             && incoming().diff(existing()).affectedKeys().hasOnly(['documentChecklist', 'updatedAt'])
             && isValidDocumentChecklist(incoming().documentChecklist)) ||
+          ((isDiplomaAdmin() || isFrontOfficeDiploma())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'academicStatus', 'programmeCode', 'programmeName', 'mqaCode',
+              'intakeSession', 'expectedEndDate', 'programmeNeedsReview',
+              'programmeReviewNote', 'updatedAt'
+            ])
+            && isValidDiplomaBulkPatch(incoming(), incoming().diff(existing()).affectedKeys())) ||
           (isValidDiplomaStudent(incoming())
             && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt
@@ -635,6 +668,13 @@ service cloud.firestore {
           ((isFrontOfficeSkm() || isSkmCoordinator())
             && incoming().diff(existing()).affectedKeys().hasOnly(['documentChecklist', 'updatedAt'])
             && isValidDocumentChecklist(incoming().documentChecklist)) ||
+          ((isSkmAdmin() || isSkmCoordinator() || isFrontOfficeSkm())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'trainingStatus', 'programmeCode', 'programmeName', 'nossCode', 'tahap',
+              'classroomMonths', 'liMonths', 'batchNumber', 'assignedPpUid', 'assignedPpName',
+              'programmeNeedsReview', 'programmeReviewNote', 'updatedAt'
+            ])
+            && isValidSkmBulkPatch(incoming(), incoming().diff(existing()).affectedKeys())) ||
           (isValidSkmTrainee(incoming())
             && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt

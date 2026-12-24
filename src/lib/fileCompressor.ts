@@ -233,6 +233,19 @@ export async function compressImageToFirestoreMaxBytes(
 
 let workerConfigured = false;
 
+const MAX_SPLIT_PAGE_PDF_BYTES = 650 * 1024; // 650 KB (~867 KB base64, safely under 950 KB limit)
+
+function buildPdfDocumentOptions(data: ArrayBuffer | Uint8Array, version: string) {
+  const safeVersion = version || '6.5.438';
+  return {
+    data,
+    standardFontDataUrl: `https://unpkg.com/pdfjs-dist@${safeVersion}/standard_fonts/`,
+    cMapUrl: `https://unpkg.com/pdfjs-dist@${safeVersion}/cmaps/`,
+    cMapPacked: true,
+    useSystemFonts: true,
+  };
+}
+
 export async function renderPdfPagesToCompressedImages(
   file: File,
   maxPages = 6
@@ -246,7 +259,7 @@ export async function renderPdfPagesToCompressedImages(
     }
 
     const data = await file.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data });
+    const loadingTask = pdfjsLib.getDocument(buildPdfDocumentOptions(data, pdfjsLib.version));
     const pdf = await loadingTask.promise;
 
     const totalPages = Math.min(pdf.numPages, Math.max(1, maxPages));
@@ -309,72 +322,136 @@ export async function convertLargePdfToCompressedPageFiles(
   file: File,
   maxPages = 12
 ): Promise<File[]> {
-  const pdfjsLib = await import('pdfjs-dist');
-  if (!workerConfigured) {
-    const workerModule = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-    pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
-    workerConfigured = true;
-  }
+  const rawBytes = await file.arrayBuffer();
+  const baseName = file.name.replace(/\.pdf$/i, '').trim() || 'document';
+  const lastModified = file.lastModified || Date.now();
 
-  const data = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data });
+  let results: Array<File | null> = [];
+  let totalPages = 0;
+  let indicesNeedingRaster: number[] = [];
+
+  // Prefer lossless single-page PDF splitting via pdf-lib so vector text stays intact.
   try {
-    const pdf = await loadingTask.promise;
-    const totalPages = Math.min(pdf.numPages, Math.max(1, maxPages));
-    if (totalPages === 0) {
+    const { PDFDocument } = await import('pdf-lib');
+    const srcPdf = await PDFDocument.load(rawBytes.slice(0), { ignoreEncryption: true });
+    const srcPageCount = srcPdf.getPageCount();
+    if (srcPageCount === 0) {
       throw new Error(`PDF "${file.name}" has no readable pages.`);
     }
 
-    const baseName = file.name.replace(/\.pdf$/i, '').trim() || 'document';
-    const pageFiles: File[] = [];
-    const maxPageBytes = 500 * 1024;
+    totalPages = Math.min(srcPageCount, Math.max(1, maxPages));
+    results = new Array<File | null>(totalPages).fill(null);
 
-    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
-      const page = await pdf.getPage(pageNum);
-      const baseViewport = page.getViewport({ scale: 1 });
-      const longestSide = Math.max(baseViewport.width, baseViewport.height) || 1;
-      const renderScale = 1400 / longestSide;
-      const viewport = page.getViewport({ scale: renderScale });
+    for (let i = 0; i < totalPages; i++) {
+      const singleDoc = await PDFDocument.create();
+      const [copiedPage] = await singleDoc.copyPages(srcPdf, [i]);
+      singleDoc.addPage(copiedPage);
+      const pdfBytes = await singleDoc.save();
 
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(viewport.width));
-      canvas.height = Math.max(1, Math.round(viewport.height));
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Canvas 2D context is unavailable in this browser.');
+      if (pdfBytes.byteLength <= MAX_SPLIT_PAGE_PDF_BYTES) {
+        const pageFileName = `${baseName} (Page ${i + 1} of ${totalPages}).pdf`;
+        results[i] = new File([new Uint8Array(pdfBytes)], pageFileName, {
+          type: 'application/pdf',
+          lastModified,
+        });
+      } else {
+        indicesNeedingRaster.push(i);
       }
-
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-
-      let blob = await canvasToJpegBlob(canvas, 0.75);
-      if (blob.size > maxPageBytes) {
-        const medBlob = await canvasToJpegBlob(canvas, 0.62);
-        if (medBlob.size < blob.size) blob = medBlob;
-      }
-      if (blob.size > maxPageBytes) {
-        const lowBlob = await canvasToJpegBlob(canvas, 0.5);
-        if (lowBlob.size < blob.size) blob = lowBlob;
-      }
-
-      const pageFileName = `${baseName} (Page ${pageNum} of ${totalPages}).jpg`;
-      pageFiles.push(
-        new File([blob], pageFileName, {
-          type: 'image/jpeg',
-          lastModified: file.lastModified || Date.now(),
-        })
-      );
     }
-
-    if (pageFiles.length === 0) {
-      throw new Error(`Could not render any pages from "${file.name}".`);
-    }
-    return pageFiles;
-  } finally {
-    await loadingTask.destroy();
+  } catch (splitErr) {
+    console.warn('Lossless PDF page split unavailable, falling back to high-DPI rendering:', splitErr);
+    results = [];
+    totalPages = 0;
+    indicesNeedingRaster = [];
   }
+
+  // Render any oversized pages (or all pages if pdf-lib split failed) using pdfjs-dist with full font/cMap support.
+  if (results.length === 0 || indicesNeedingRaster.length > 0) {
+    const pdfjsLib = await import('pdfjs-dist');
+    if (!workerConfigured) {
+      const workerModule = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
+      workerConfigured = true;
+    }
+
+    const loadingTask = pdfjsLib.getDocument(
+      buildPdfDocumentOptions(rawBytes.slice(0), pdfjsLib.version)
+    );
+    try {
+      const pdf = await loadingTask.promise;
+      if (results.length === 0) {
+        totalPages = Math.min(pdf.numPages, Math.max(1, maxPages));
+        if (totalPages === 0) {
+          throw new Error(`PDF "${file.name}" has no readable pages.`);
+        }
+        results = new Array<File | null>(totalPages).fill(null);
+        indicesNeedingRaster = Array.from({ length: totalPages }, (_, idx) => idx);
+      }
+
+      const maxPageBytes = 500 * 1024;
+      const targetMaxDimSteps = [1600, 1400];
+      const qualitySteps = [0.78, 0.65, 0.52];
+
+      for (const idx of indicesNeedingRaster) {
+        const pageNum = idx + 1;
+        if (pageNum > pdf.numPages) continue;
+        const page = await pdf.getPage(pageNum);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const longestSide = Math.max(baseViewport.width, baseViewport.height) || 1;
+
+        let bestBlob: Blob | null = null;
+        for (const maxDim of targetMaxDimSteps) {
+          const renderScale = Math.min(2.0, Math.max(1.0, maxDim / longestSide));
+          const viewport = page.getViewport({ scale: renderScale });
+
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(viewport.width));
+          canvas.height = Math.max(1, Math.round(viewport.height));
+
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Canvas 2D context is unavailable in this browser.');
+          }
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+
+          for (const quality of qualitySteps) {
+            const blob = await canvasToJpegBlob(canvas, quality);
+            if (!bestBlob || blob.size < bestBlob.size) {
+              bestBlob = blob;
+            }
+            if (blob.size <= maxPageBytes) {
+              bestBlob = blob;
+              break;
+            }
+          }
+          if (bestBlob && bestBlob.size <= MAX_SPLIT_PAGE_PDF_BYTES) {
+            break;
+          }
+        }
+
+        if (!bestBlob) {
+          throw new Error(`Could not render page ${pageNum} from "${file.name}".`);
+        }
+
+        const pageFileName = `${baseName} (Page ${pageNum} of ${totalPages}).jpg`;
+        results[idx] = new File([bestBlob], pageFileName, {
+          type: 'image/jpeg',
+          lastModified,
+        });
+      }
+    } finally {
+      await loadingTask.destroy();
+    }
+  }
+
+  const pageFiles = results.filter((f): f is File => f !== null);
+  if (pageFiles.length === 0) {
+    throw new Error(`Could not split or render any pages from "${file.name}".`);
+  }
+  return pageFiles;
 }
 
 export function formatBytesReadable(bytes: number): string {

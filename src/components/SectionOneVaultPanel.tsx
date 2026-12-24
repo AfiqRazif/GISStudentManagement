@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   FileDown,
   FileText,
   FolderCheck,
+  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
@@ -24,6 +25,9 @@ import {
 } from '../services/documentExtractService';
 import {
   resolveStudentAttachmentUrl,
+  syncStoredDocsSubcollection,
+  updateDiplomaStudentPartial,
+  updateSkmTraineePartial,
   uploadStudentDocumentFiles,
 } from '../services/firestoreService';
 import {
@@ -49,8 +53,11 @@ interface SectionOneVaultPanelProps {
   nricOrPassport?: string;
   programmeLabel?: string;
   intakeLabel?: string;
+  isNewRecord?: boolean;
+  syncingParentRecord?: boolean;
   onChangeChecklist: (next: DocumentChecklist) => void;
   onApplyExtractedData: (data: ExtractedStudentDocData) => string[];
+  onAfterReconcile?: () => Promise<void> | void;
 }
 
 function isSupportedAttachmentUrl(url: string): boolean {
@@ -76,14 +83,20 @@ export const SectionOneVaultPanel: React.FC<SectionOneVaultPanelProps> = ({
   nricOrPassport,
   programmeLabel,
   intakeLabel,
+  isNewRecord = false,
+  syncingParentRecord = false,
   onChangeChecklist,
   onApplyExtractedData,
+  onAfterReconcile,
 }) => {
   const [selectedDocKey, setSelectedDocKey] = useState<DocumentChecklistKey | 'OTHER'>('studentIc3');
   const [uploading, setUploading] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [exportingDossier, setExportingDossier] = useState(false);
   const [exportingPdfUrl, setExportingPdfUrl] = useState<string | null>(null);
+  const [syncingVault, setSyncingVault] = useState(false);
+  const [reconcilingVault, setReconcilingVault] = useState(false);
+  const [orphanedDocs, setOrphanedDocs] = useState<StudentDocumentAttachment[]>([]);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [previewAttachment, setPreviewAttachment] = useState<StudentDocumentAttachment | null>(null);
@@ -97,8 +110,138 @@ export const SectionOneVaultPanel: React.FC<SectionOneVaultPanelProps> = ({
   // Cache freshly uploaded File objects and resolved Firestore data URLs
   const localFileCacheRef = useRef<Map<string, File>>(new Map());
   const resolvedUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const checklistRef = useRef<DocumentChecklist>(checklist);
+  checklistRef.current = checklist;
 
   const checkedCount = SECTION_I_CHECKLIST_ITEMS.filter((item) => Boolean(checklist[item.key])).length;
+
+  const runVaultSync = useCallback(
+    async (showCleanMessage: boolean) => {
+      if (isNewRecord || !studentDocId) {
+        setOrphanedDocs([]);
+        return;
+      }
+      setSyncingVault(true);
+      if (showCleanMessage) {
+        setErrorMsg('');
+        setStatusMsg('');
+      }
+      try {
+        const result = await syncStoredDocsSubcollection(
+          track,
+          studentDocId,
+          checklistRef.current.attachments
+        );
+        setOrphanedDocs(result.missingAttachments);
+        if (showCleanMessage) {
+          if (result.missingAttachments.length > 0) {
+            setStatusMsg(
+              `Found ${result.missingAttachments.length} vault file(s) not yet linked in Section I attachments.`
+            );
+          } else {
+            setStatusMsg(
+              `Vault synced — all ${result.storedDocs.length} stored file(s) are up to date.`
+            );
+          }
+        }
+      } catch (err) {
+        if (showCleanMessage) {
+          setErrorMsg(
+            err instanceof Error ? err.message : 'Failed to check stored vault documents.'
+          );
+        } else {
+          console.warn('Background storedDocs sync failed:', err);
+        }
+      } finally {
+        setSyncingVault(false);
+      }
+    },
+    [isNewRecord, studentDocId, track]
+  );
+
+  useEffect(() => {
+    setOrphanedDocs([]);
+    if (isNewRecord || !studentDocId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        setSyncingVault(true);
+        const result = await syncStoredDocsSubcollection(
+          track,
+          studentDocId,
+          checklistRef.current.attachments
+        );
+        if (!cancelled) {
+          setOrphanedDocs(result.missingAttachments);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('Initial storedDocs sync failed:', err);
+        }
+      } finally {
+        if (!cancelled) {
+          setSyncingVault(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isNewRecord, studentDocId, track]);
+
+  // Drop any orphaned entries once they appear in checklist.attachments (e.g., after parent live refresh)
+  useEffect(() => {
+    if (orphanedDocs.length === 0) return;
+    const currentUrls = new Set(checklist.attachments.map((att) => att.url));
+    const stillMissing = orphanedDocs.filter((doc) => !currentUrls.has(doc.url));
+    if (stillMissing.length !== orphanedDocs.length) {
+      setOrphanedDocs(stillMissing);
+    }
+  }, [checklist.attachments, orphanedDocs]);
+
+  const handleReconcileOrphanedDocs = async () => {
+    if (!canEdit || orphanedDocs.length === 0 || isNewRecord) return;
+    setErrorMsg('');
+    setStatusMsg('');
+    const current = checklistRef.current;
+    const currentUrls = new Set(current.attachments.map((att) => att.url));
+    const toAdd = orphanedDocs.filter((doc) => !currentUrls.has(doc.url));
+    if (toAdd.length === 0) {
+      setOrphanedDocs([]);
+      return;
+    }
+    const availableSlots = Math.max(0, 30 - current.attachments.length);
+    if (availableSlots <= 0) {
+      setErrorMsg('Cannot restore missing files because the 30-attachment limit is reached.');
+      return;
+    }
+    const added = toAdd.slice(0, availableSlots);
+    const nextChecklist: DocumentChecklist = {
+      ...current,
+      attachments: [...current.attachments, ...added],
+    };
+
+    setReconcilingVault(true);
+    try {
+      if (track === 'SKM') {
+        await updateSkmTraineePartial(studentDocId, { documentChecklist: nextChecklist });
+      } else {
+        await updateDiplomaStudentPartial(studentDocId, { documentChecklist: nextChecklist });
+      }
+      onChangeChecklist(nextChecklist);
+      setOrphanedDocs(toAdd.slice(added.length));
+      setStatusMsg(
+        `Recovered ${added.length} missing vault file(s) and saved to this student's Section I checklist.`
+      );
+      await onAfterReconcile?.();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to save recovered vault files to checklist.'
+      );
+    } finally {
+      setReconcilingVault(false);
+    }
+  };
 
   const getResolvedAttachmentUrl = async (att: StudentDocumentAttachment): Promise<string> => {
     if (att.url.startsWith('https://')) {
@@ -383,35 +526,52 @@ export const SectionOneVaultPanel: React.FC<SectionOneVaultPanelProps> = ({
             </h3>
             <p className="text-[11px] text-slate-500">
               Track physical hardcopy submission and view/download archived PDF/JPG/PNG files ({checkedCount}/{SECTION_I_CHECKLIST_ITEMS.length} checked · {checklist.attachments.length} files).
+              {syncingParentRecord && (
+                <span className="ml-2 text-blue-700 font-medium">Refreshing record...</span>
+              )}
             </p>
           </div>
         </div>
 
-        {checklist.attachments.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!isNewRecord && Boolean(studentDocId) && (
             <button
               type="button"
-              disabled={exportingDossier}
-              onClick={handleDownloadCompiledDossier}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              disabled={syncingVault}
+              onClick={() => void runVaultSync(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
             >
-              <FileDown className="w-3.5 h-3.5" />
-              <span>{exportingDossier ? 'Compiling Dossier...' : 'Download Compiled PDF Dossier'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingVault ? 'animate-spin' : ''}`} />
+              <span>{syncingVault ? 'Syncing...' : 'Sync Vault'}</span>
             </button>
+          )}
 
-            {canFillProfileFields && (
+          {checklist.attachments.length > 0 && (
+            <>
               <button
                 type="button"
-                disabled={extracting}
-                onClick={handleExtractFromUploaded}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                disabled={exportingDossier}
+                onClick={handleDownloadCompiledDossier}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{extracting ? 'Extracting...' : 'Extract Details from Uploaded Docs'}</span>
+                <FileDown className="w-3.5 h-3.5" />
+                <span>{exportingDossier ? 'Compiling Dossier...' : 'Download Compiled PDF Dossier'}</span>
               </button>
-            )}
-          </div>
-        )}
+
+              {canFillProfileFields && (
+                <button
+                  type="button"
+                  disabled={extracting}
+                  onClick={handleExtractFromUploaded}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{extracting ? 'Extracting...' : 'Extract Details from Uploaded Docs'}</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
       {statusMsg && (
@@ -424,6 +584,59 @@ export const SectionOneVaultPanel: React.FC<SectionOneVaultPanelProps> = ({
         <div className="p-2.5 bg-rose-50 border border-rose-200 rounded flex items-center gap-2 text-xs text-rose-900">
           <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
           <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {orphanedDocs.length > 0 && (
+        <div className="p-3 bg-amber-50 border border-amber-300 rounded space-y-2 text-xs text-amber-950">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span className="font-semibold">
+                Found {orphanedDocs.length} unlinked file(s) in this student&apos;s storage vault
+              </span>
+            </div>
+            {canEdit && (
+              <button
+                type="button"
+                disabled={reconcilingVault}
+                onClick={() => void handleReconcileOrphanedDocs()}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-white bg-amber-800 rounded hover:bg-amber-900 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${reconcilingVault ? 'animate-spin' : ''}`} />
+                <span>{reconcilingVault ? 'Restoring...' : `Restore ${orphanedDocs.length} to Checklist`}</span>
+              </button>
+            )}
+          </div>
+          <div className="divide-y divide-amber-200/80 border border-amber-200 rounded bg-white">
+            {orphanedDocs.map((att, idx) => (
+              <div key={`${att.url}_orphan_${idx}`} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-mono text-slate-900 truncate">{att.fileName}</div>
+                  <div className="text-[11px] text-slate-500">
+                    Stored on {att.uploadedAt.slice(0, 10)} · {att.mimeType || 'document'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handlePreviewAttachment(att)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                  >
+                    <Eye className="w-3 h-3" /> View
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingUrl === att.url}
+                    onClick={() => handleDownloadAttachment(att)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" /> {downloadingUrl === att.url ? 'Loading...' : 'Download'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

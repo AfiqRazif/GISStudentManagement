@@ -42,6 +42,7 @@ import {
   SkmCohortBatch,
   SkmProgrammeRule,
   SkmTrainee,
+  StudentDocumentAttachment,
   UserAccount,
   UserRole,
 } from '../types/gis';
@@ -366,6 +367,17 @@ export async function fetchDiplomaStudents(): Promise<DiplomaStudent[]> {
     return snap.docs.map((d) => ({ ...(d.data() as DiplomaStudent), id: d.id }));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchDiplomaStudentById(docId: string): Promise<DiplomaStudent | null> {
+  const path = `students_diploma/${docId}`;
+  try {
+    const snap = await getDoc(doc(db, 'students_diploma', docId));
+    if (!snap.exists()) return null;
+    return { ...(snap.data() as DiplomaStudent), id: snap.id };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
@@ -713,7 +725,8 @@ export async function upsertDiplomaStudent(
 
 async function enrichPartialUpdatePermissionError(
   error: unknown,
-  partial: Record<string, unknown>
+  partial: Record<string, unknown>,
+  docIds?: string[]
 ): Promise<unknown> {
   if (!isPermissionDeniedError(error)) {
     return error;
@@ -735,9 +748,13 @@ async function enrichPartialUpdatePermissionError(
       liveStatus = 'READ_ERROR';
     }
   }
+  const docSummary =
+    docIds && docIds.length > 0
+      ? ` | Docs: ${docIds.length} [${docIds.slice(0, 5).join(', ')}${docIds.length > 5 ? ', ...' : ''}]`
+      : '';
   const baseMsg = error instanceof Error ? error.message : String(error);
   return new Error(
-    `${baseMsg} [Affected keys: ${affectedKeys || 'none'} | Auth UID: ${authUid ?? 'NONE'}, Live Role: ${liveRole}, Live Status: ${liveStatus}]`
+    `${baseMsg} [Affected keys: ${affectedKeys || 'none'}${docSummary} | Auth UID: ${authUid ?? 'NONE'}, Live Role: ${liveRole}, Live Status: ${liveStatus}]`
   );
 }
 
@@ -772,9 +789,10 @@ export async function bulkUpdateDiplomaStudents(
 ): Promise<void> {
   if (docIds.length === 0) return;
   const path = 'students_diploma';
+  const logicalPatch = stripUndefinedFields(patch);
   try {
     const cleanPatch = {
-      ...stripUndefinedFields(patch),
+      ...logicalPatch,
       updatedAt: serverTimestamp(),
     };
     for (let i = 0; i < docIds.length; i += 400) {
@@ -786,7 +804,8 @@ export async function bulkUpdateDiplomaStudents(
       await batch.commit();
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const enriched = await enrichPartialUpdatePermissionError(error, logicalPatch, docIds);
+    handleFirestoreError(enriched, OperationType.UPDATE, path);
   }
 }
 
@@ -815,6 +834,17 @@ export async function fetchSkmTrainees(): Promise<SkmTrainee[]> {
     return snap.docs.map((d) => ({ ...(d.data() as SkmTrainee), id: d.id }));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchSkmTraineeById(docId: string): Promise<SkmTrainee | null> {
+  const path = `students_skm/${docId}`;
+  try {
+    const snap = await getDoc(doc(db, 'students_skm', docId));
+    if (!snap.exists()) return null;
+    return { ...(snap.data() as SkmTrainee), id: snap.id };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
@@ -895,17 +925,19 @@ export async function bulkAssignSkmBatchAndPp(
 ): Promise<void> {
   if (traineeDocIds.length === 0) return;
   const path = 'students_skm';
+  const logicalPatch: Record<string, unknown> = {};
+  if (updates.batchNumber !== undefined) {
+    logicalPatch.batchNumber = updates.batchNumber;
+  }
+  if (updates.assignedPpUid !== undefined) {
+    logicalPatch.assignedPpUid = updates.assignedPpUid;
+    logicalPatch.assignedPpName = updates.assignedPpName ?? '';
+  }
   try {
     const patch: Record<string, unknown> = {
+      ...logicalPatch,
       updatedAt: serverTimestamp(),
     };
-    if (updates.batchNumber !== undefined) {
-      patch.batchNumber = updates.batchNumber;
-    }
-    if (updates.assignedPpUid !== undefined) {
-      patch.assignedPpUid = updates.assignedPpUid;
-      patch.assignedPpName = updates.assignedPpName ?? '';
-    }
     for (let i = 0; i < traineeDocIds.length; i += 400) {
       const chunk = traineeDocIds.slice(i, i + 400);
       const batch = writeBatch(db);
@@ -915,7 +947,8 @@ export async function bulkAssignSkmBatchAndPp(
       await batch.commit();
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const enriched = await enrichPartialUpdatePermissionError(error, logicalPatch, traineeDocIds);
+    handleFirestoreError(enriched, OperationType.UPDATE, path);
   }
 }
 
@@ -925,9 +958,10 @@ export async function bulkUpdateSkmTrainees(
 ): Promise<void> {
   if (docIds.length === 0) return;
   const path = 'students_skm';
+  const logicalPatch = stripUndefinedFields(patch);
   try {
     const cleanPatch = {
-      ...stripUndefinedFields(patch),
+      ...logicalPatch,
       updatedAt: serverTimestamp(),
     };
     for (let i = 0; i < docIds.length; i += 400) {
@@ -939,7 +973,8 @@ export async function bulkUpdateSkmTrainees(
       await batch.commit();
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const enriched = await enrichPartialUpdatePermissionError(error, logicalPatch, docIds);
+    handleFirestoreError(enriched, OperationType.UPDATE, path);
   }
 }
 
@@ -1204,7 +1239,7 @@ export async function uploadStudentDocumentFiles(
         uploadedPages.push({
           url: pageUrl,
           fileName: pageFile.name,
-          mimeType: 'image/jpeg',
+          mimeType: pageFile.type || 'image/jpeg',
           file: pageFile,
           wasSplitFromPdf: true,
         });
@@ -1287,6 +1322,101 @@ export async function resolveStudentAttachmentUrl(url: string): Promise<string> 
     return url;
   }
   throw new Error('Unsupported document attachment URL.');
+}
+
+export interface StoredDocEntry {
+  id: string;
+  url: string;
+  fileName: string;
+  mimeType: string;
+  uploadedBy: string;
+  uploadedAt: string;
+}
+
+export interface SyncStoredDocsResult {
+  storedDocs: StoredDocEntry[];
+  missingAttachments: StudentDocumentAttachment[];
+  mergedAttachments: StudentDocumentAttachment[];
+}
+
+function storedDocTimestampToIso(val: unknown): string {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate?: unknown }).toDate === 'function'
+  ) {
+    try {
+      return (val as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return val.trim();
+  }
+  return new Date().toISOString();
+}
+
+export async function syncStoredDocsSubcollection(
+  track: 'DIPLOMA' | 'SKM',
+  studentDocId: string,
+  existingAttachments: StudentDocumentAttachment[] = []
+): Promise<SyncStoredDocsResult> {
+  const safeDocId = studentDocId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  if (!safeDocId) {
+    return {
+      storedDocs: [],
+      missingAttachments: [],
+      mergedAttachments: existingAttachments.slice(0, 30),
+    };
+  }
+  const trackCollection = track === 'SKM' ? 'students_skm' : 'students_diploma';
+  const path = `${trackCollection}/${safeDocId}/storedDocs`;
+  try {
+    const q = query(collection(db, trackCollection, safeDocId, 'storedDocs'), limit(50));
+    const snap = await getDocs(q);
+    const storedDocs: StoredDocEntry[] = snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          url: `firestore-doc://${trackCollection}/${safeDocId}/storedDocs/${d.id}`,
+          fileName:
+            typeof data.fileName === 'string' && data.fileName.trim()
+              ? data.fileName.trim().slice(0, 200)
+              : d.id,
+          mimeType:
+            typeof data.mimeType === 'string' && data.mimeType.trim()
+              ? data.mimeType.trim().slice(0, 80)
+              : 'application/octet-stream',
+          uploadedBy:
+            typeof data.uploadedBy === 'string' && data.uploadedBy.trim()
+              ? data.uploadedBy.trim().slice(0, 128)
+              : 'staff-vault',
+          uploadedAt: storedDocTimestampToIso(data.createdAt),
+        };
+      })
+      .sort((a, b) => a.uploadedAt.localeCompare(b.uploadedAt));
+
+    const existingUrlSet = new Set(existingAttachments.map((att) => att.url));
+    const missingAttachments: StudentDocumentAttachment[] = storedDocs
+      .filter((entry) => !existingUrlSet.has(entry.url))
+      .map((entry) => ({
+        key: 'OTHER',
+        label: 'Recovered Vault File',
+        fileName: entry.fileName,
+        url: entry.url,
+        mimeType: entry.mimeType,
+        uploadedAt: entry.uploadedAt,
+        uploadedBy: entry.uploadedBy,
+      }));
+
+    const mergedAttachments = [...existingAttachments, ...missingAttachments].slice(0, 30);
+    return { storedDocs, missingAttachments, mergedAttachments };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function logAuditAction(
