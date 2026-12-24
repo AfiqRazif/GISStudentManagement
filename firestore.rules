@@ -564,26 +564,28 @@ service cloud.firestore {
 
       allow update: if isActiveStaff()
         && isValidId(studentDocId)
-        && isValidDiplomaStudent(incoming())
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isDiplomaAdmin() ||
-          (isFrontOfficeDiploma() && incoming().diff(existing()).affectedKeys().hasOnly([
-            'documentChecklist', 'updatedAt'
-          ])) ||
-          (isFrontOfficeDiploma() && (existing().academicStatus != 'QUIT' || incoming().academicStatus == 'MIGRATION_STAGING') && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'nricOrPassport', 'dob', 'gender', 'race', 'nationality', 'religion',
-            'spmCredits', 'phone', 'email', 'homeAddress',
-            'programmeCode', 'programmeName', 'mqaCode', 'intakeSession', 'expectedEndDate',
-            'ptptnStatus', 'approvedLoanAmount', 'academicStatus',
-            'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo',
-            'programmeNeedsReview', 'programmeReviewNote', 'updatedAt'
-          ])) ||
-          (isLecturer() && existing().academicStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'subjects', 'updatedAt'
-          ]))
+          ((isFrontOfficeDiploma() || isDiplomaAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['documentChecklist', 'updatedAt'])
+            && isValidDocumentChecklist(incoming().documentChecklist)) ||
+          (isValidDiplomaStudent(incoming())
+            && incoming().createdBy == existing().createdBy
+            && incoming().createdAt == existing().createdAt
+            && (
+              isDiplomaAdmin() ||
+              (isFrontOfficeDiploma() && (existing().academicStatus != 'QUIT' || incoming().academicStatus == 'MIGRATION_STAGING') && incoming().diff(existing()).affectedKeys().hasOnly([
+                'fullName', 'nricOrPassport', 'dob', 'gender', 'race', 'nationality', 'religion',
+                'spmCredits', 'phone', 'email', 'homeAddress',
+                'programmeCode', 'programmeName', 'mqaCode', 'intakeSession', 'expectedEndDate',
+                'ptptnStatus', 'approvedLoanAmount', 'academicStatus',
+                'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo',
+                'programmeNeedsReview', 'programmeReviewNote', 'updatedAt'
+              ])) ||
+              (isLecturer() && existing().academicStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
+                'subjects', 'updatedAt'
+              ]))
+            ))
         );
 
       allow delete: if isDiplomaAdmin() && isValidId(studentDocId);
@@ -628,32 +630,34 @@ service cloud.firestore {
 
       allow update: if isActiveStaff()
         && isValidId(studentDocId)
-        && isValidSkmTrainee(incoming())
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isSkmAdmin() ||
-          ((isFrontOfficeSkm() || isSkmCoordinator()) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'documentChecklist', 'updatedAt'
-          ])) ||
-          (isSkmCoordinator() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'myspikeId', 'myspikeStatus', 'batchNumber', 'assignedPpUid', 'assignedPpName',
-            'industrialTrainingStart', 'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany',
-            'trainingStatus', 'competencies', 'appeals', 'documentChecklist', 'updatedAt'
-          ])) ||
-          (isPP() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
-            'competencies', 'trainingStatus', 'updatedAt'
-          ])) ||
-          (isFrontOfficeSkm() && (existing().trainingStatus != 'QUIT' || incoming().trainingStatus == 'MIGRATION_STAGING') && incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'nricOrPassport', 'dob', 'gender', 'race', 'academicQual', 'okuStatus', 'okuDetails',
-            'phone', 'email', 'homeAddress', 'myspikeId', 'myspikeStatus',
-            'programmeCode', 'programmeName', 'nossCode', 'tahap', 'intakeYear', 'batchNumber',
-            'classroomMonths', 'liMonths', 'dateStart', 'industrialTrainingStart', 'projectedDateEnd',
-            'ptpkStatus', 'approvedPtpkAmount', 'trainingStatus', 'assignedPpUid', 'assignedPpName',
-            'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo',
-            'programmeNeedsReview', 'programmeReviewNote', 'updatedAt'
-          ]))
+          ((isFrontOfficeSkm() || isSkmCoordinator())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['documentChecklist', 'updatedAt'])
+            && isValidDocumentChecklist(incoming().documentChecklist)) ||
+          (isValidSkmTrainee(incoming())
+            && incoming().createdBy == existing().createdBy
+            && incoming().createdAt == existing().createdAt
+            && (
+              isSkmAdmin() ||
+              (isSkmCoordinator() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
+                'myspikeId', 'myspikeStatus', 'batchNumber', 'assignedPpUid', 'assignedPpName',
+                'industrialTrainingStart', 'projectedDateEnd', 'deferredFinalExamDate', 'hostCompany',
+                'trainingStatus', 'competencies', 'appeals', 'documentChecklist', 'updatedAt'
+              ])) ||
+              (isPP() && existing().trainingStatus != 'QUIT' && incoming().diff(existing()).affectedKeys().hasOnly([
+                'competencies', 'trainingStatus', 'updatedAt'
+              ])) ||
+              (isFrontOfficeSkm() && (existing().trainingStatus != 'QUIT' || incoming().trainingStatus == 'MIGRATION_STAGING') && incoming().diff(existing()).affectedKeys().hasOnly([
+                'fullName', 'nricOrPassport', 'dob', 'gender', 'race', 'academicQual', 'okuStatus', 'okuDetails',
+                'phone', 'email', 'homeAddress', 'myspikeId', 'myspikeStatus',
+                'programmeCode', 'programmeName', 'nossCode', 'tahap', 'intakeYear', 'batchNumber',
+                'classroomMonths', 'liMonths', 'dateStart', 'industrialTrainingStart', 'projectedDateEnd',
+                'ptpkStatus', 'approvedPtpkAmount', 'trainingStatus', 'assignedPpUid', 'assignedPpName',
+                'guardian', 'balances', 'hostel', 'documentChecklist', 'quitInfo',
+                'programmeNeedsReview', 'programmeReviewNote', 'updatedAt'
+              ]))
+            ))
         );
 
       allow delete: if isSkmAdmin() && isValidId(studentDocId);

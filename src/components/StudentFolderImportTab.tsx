@@ -89,6 +89,45 @@ function normalizeOkuStatus(raw: unknown): 'YES' | 'NO' {
   return 'NO';
 }
 
+function sanitizeDocumentChecklist(
+  raw: ReturnType<typeof createDefaultDocumentChecklist>
+) {
+  const base = createDefaultDocumentChecklist(raw);
+  const cleanAttachments: StudentDocumentAttachment[] = (Array.isArray(base.attachments) ? base.attachments : [])
+    .slice(0, 30)
+    .map((att) => {
+      const cleaned: StudentDocumentAttachment = {
+        key: att.key,
+        label: String(att.label ?? '').slice(0, 200),
+        fileName: String(att.fileName ?? '').slice(0, 200),
+        url: String(att.url ?? ''),
+        uploadedAt: String(att.uploadedAt ?? new Date().toISOString()),
+        uploadedBy: String(att.uploadedBy ?? ''),
+      };
+      if (typeof att.mimeType === 'string' && att.mimeType.trim()) {
+        cleaned.mimeType = att.mimeType.trim().slice(0, 80);
+      }
+      return cleaned;
+    });
+
+  return {
+    passportPhotos3: Boolean(base.passportPhotos3),
+    studentIc3: Boolean(base.studentIc3),
+    parentIc2: Boolean(base.parentIc2),
+    guarantorIc2: Boolean(base.guarantorIc2),
+    birthCert2: Boolean(base.birthCert2),
+    academicCert2: Boolean(base.academicCert2),
+    schoolLeavingCert2: Boolean(base.schoolLeavingCert2),
+    kokurikulumCert1: Boolean(base.kokurikulumCert1),
+    parentGuarantorPayslip1: Boolean(base.parentGuarantorPayslip1),
+    utilityBillSkm1: Boolean(base.utilityBillSkm1),
+    sspnStatementDip1: Boolean(base.sspnStatementDip1),
+    cimbStatementPtpk1: Boolean(base.cimbStatementPtpk1),
+    cimbStatementPtptn1: Boolean(base.cimbStatementPtptn1),
+    attachments: cleanAttachments,
+  };
+}
+
 async function formatStudentCreateError(
   err: unknown,
   fallback: string,
@@ -810,8 +849,9 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
     }
 
     checklist.attachments = mergedAttachments;
-    const checkedCount = SECTION_I_CHECKLIST_ITEMS.filter((i) => checklist[i.key]).length;
-    return { checklist, newAttachments, checkedCount };
+    const sanitizedChecklist = sanitizeDocumentChecklist(checklist);
+    const checkedCount = SECTION_I_CHECKLIST_ITEMS.filter((i) => sanitizedChecklist[i.key]).length;
+    return { checklist: sanitizedChecklist, newAttachments, checkedCount };
   };
 
   const handleAttachToExisting = async () => {
@@ -862,10 +902,11 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         setUploadProgressText(`Updating Diploma profile for ${existing.fullName}...`);
 
         const changedFields: Record<string, unknown> = {
-          documentChecklist: checklist,
+          documentChecklist: sanitizeDocumentChecklist(checklist),
         };
 
-        if (src && !isQuitChecklistOnly) {
+        // FRONT_OFFICE in EXISTING mode only sends { documentChecklist } to avoid rule conflicts on legacy records
+        if (src && isFullDipAdmin && !isQuitChecklistOnly) {
           if (isEmptyOrPlaceholder(existing.dob) && src.dob) {
             changedFields.dob = src.dob;
             filledFields.push('Date of Birth');
@@ -984,13 +1025,11 @@ export const StudentFolderImportTab: React.FC<StudentFolderImportTabProps> = ({
         setUploadProgressText(`Updating SKM profile for ${existing.fullName}...`);
 
         const changedFields: Record<string, unknown> = {
-          documentChecklist: checklist,
+          documentChecklist: sanitizeDocumentChecklist(checklist),
         };
 
-        // Non-admin roles on QUIT records may only attach Section I documents (documentChecklist)
-        // SKM Coordinator firestore.rules limit updates to coordinator keys + documentChecklist
-        const canEditContactFields =
-          isFullSkmAdmin || (isFrontSkm && existing.trainingStatus !== 'QUIT');
+        // FRONT_OFFICE and SKM_COORDINATOR in EXISTING mode only send { documentChecklist } to avoid rule conflicts on legacy records
+        const canEditContactFields = isFullSkmAdmin;
 
         if (src && canEditContactFields) {
           if (isEmptyOrPlaceholder(existing.dob) && src.dob) {

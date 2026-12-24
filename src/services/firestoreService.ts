@@ -711,6 +711,36 @@ export async function upsertDiplomaStudent(
   }
 }
 
+async function enrichPartialUpdatePermissionError(
+  error: unknown,
+  partial: Record<string, unknown>
+): Promise<unknown> {
+  if (!isPermissionDeniedError(error)) {
+    return error;
+  }
+  const affectedKeys = Object.keys(partial).join(', ');
+  const authUid = auth.currentUser?.uid;
+  let liveRole = 'NOT_FOUND';
+  let liveStatus = 'NOT_FOUND';
+  if (authUid) {
+    try {
+      const snap = await getDoc(doc(db, 'users', authUid));
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, unknown>;
+        liveRole = JSON.stringify(data.role ?? 'MISSING');
+        liveStatus = JSON.stringify(data.status ?? 'MISSING');
+      }
+    } catch {
+      liveRole = 'READ_ERROR';
+      liveStatus = 'READ_ERROR';
+    }
+  }
+  const baseMsg = error instanceof Error ? error.message : String(error);
+  return new Error(
+    `${baseMsg} [Affected keys: ${affectedKeys || 'none'} | Auth UID: ${authUid ?? 'NONE'}, Live Role: ${liveRole}, Live Status: ${liveStatus}]`
+  );
+}
+
 export async function updateDiplomaStudentPartial(
   docId: string,
   partial: Record<string, unknown>
@@ -722,7 +752,8 @@ export async function updateDiplomaStudentPartial(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const enriched = await enrichPartialUpdatePermissionError(error, partial);
+    handleFirestoreError(enriched, OperationType.UPDATE, path);
   }
 }
 
@@ -844,7 +875,8 @@ export async function updateSkmTraineePartial(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const enriched = await enrichPartialUpdatePermissionError(error, partial);
+    handleFirestoreError(enriched, OperationType.UPDATE, path);
   }
 }
 
