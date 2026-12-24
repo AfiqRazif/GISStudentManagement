@@ -238,15 +238,60 @@ export function formatEnglishMonthDayYear(dateStr: string): string {
   return `${month} ${day}, ${year}`;
 }
 
+const PRESERVED_UPPER_TOKENS = new Set([
+  'A/L',
+  'A/P',
+  'S/O',
+  'D/O',
+  'B.',
+  'BT.',
+  'IT',
+  'ICT',
+  'SKM',
+  'MQA',
+  'CAD',
+  'CNC',
+  'HR',
+  'GIS',
+  'BBN',
+  'KL',
+  'JB',
+  'PJ',
+  'II',
+  'III',
+  'IV',
+]);
+
 export function toSmartTitleCase(value: string): string {
   const trimmed = (value || '').trim();
   if (!trimmed) return '';
   if (trimmed !== trimmed.toUpperCase() || !/[A-Z]/.test(trimmed)) {
     return trimmed;
   }
-  return trimmed
-    .toLowerCase()
-    .replace(/\b([a-z])/g, (ch) => ch.toUpperCase());
+  return trimmed.replace(/\S+/g, (token) => {
+    const match = /^([([{"']*)([^,;:!?)\]}"]+)([,;:!?)\]}"]*)$/.exec(token);
+    if (!match) return token;
+    const [, leading, rawCore, trailing] = match;
+
+    if (PRESERVED_UPPER_TOKENS.has(rawCore)) {
+      return `${leading}${rawCore}${trailing}`;
+    }
+
+    const coreNoDot = rawCore.replace(/\.$/, '');
+    if (coreNoDot !== rawCore && PRESERVED_UPPER_TOKENS.has(coreNoDot)) {
+      return `${leading}${coreNoDot}.${trailing}`;
+    }
+
+    // Preserve alphanumeric lot/unit codes such as 1/1A or 2B
+    if (/^\d+(?:\/\d+)?[A-Z]+$/.test(rawCore)) {
+      return `${leading}${rawCore}${trailing}`;
+    }
+
+    const titleCased = rawCore
+      .toLowerCase()
+      .replace(/(^|[-/])([a-z])/g, (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+    return `${leading}${titleCased}${trailing}`;
+  });
 }
 
 export function splitTuitionSchedule(
