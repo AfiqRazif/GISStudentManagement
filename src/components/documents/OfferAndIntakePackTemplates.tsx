@@ -1,9 +1,14 @@
 import React from 'react';
+import { DIPLOMA_PROGRAMMES_SEED } from '../../data/seedDefaults';
 import {
   formatDateReadable,
+  formatEnglishMonthDayYear,
+  formatMalayHbDate,
+  formatMalayMonthYear,
   formatRM,
   numberToMalayWords,
   splitTuitionSchedule,
+  toSmartTitleCase,
 } from '../../lib/formatters';
 import {
   DiplomaStudent,
@@ -11,7 +16,7 @@ import {
   PrintSignatureMode,
   SkmTrainee,
 } from '../../types/gis';
-import { GisFooterAddress, GisLetterhead, SignatureStampBlock } from './PrintAssets';
+import { GisFooterAddress, GisLetterhead, GisRoundStampSvg } from './PrintAssets';
 
 interface CommonDocProps {
   settings: InstitutionalSettings;
@@ -28,92 +33,239 @@ function formatGuardianNameBlank(name?: string): string {
   return trimmed;
 }
 
+function splitAddressLines(address?: string): string[] {
+  const raw = (address || '').trim();
+  if (!raw) return [];
+  if (raw.includes('\n')) {
+    return raw
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function formatFooterTel(tel?: string): string {
+  const raw = (tel || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('+')) return raw;
+  if (raw === '06-8500688') return '+60-6850 0688';
+  return raw.startsWith('0') ? `+60-${raw.slice(1)}` : raw;
+}
+
+function formatDiplomaDurationLabel(totalSems: number, explicitYears?: string): string {
+  if (explicitYears && explicitYears.trim()) {
+    return `${explicitYears.trim()} (${totalSems} semesters)`;
+  }
+  if (totalSems === 7) return 'Two and half years (7 semesters)';
+  if (totalSems === 9) return 'Three years (9 semesters)';
+  if (totalSems === 6) return 'Two years (6 semesters)';
+  if (totalSems === 8) return 'Two and half years (8 semesters)';
+  const approxYears = Math.round((totalSems / 3) * 2) / 2;
+  return `${approxYears} years (${totalSems} semesters)`;
+}
+
 export const OfferLetterDiplomaDoc: React.FC<
-  CommonDocProps & { student: DiplomaStudent; durationYears?: string; totalSems?: number; foundationWindow?: string }
-> = ({ settings, refNo, issueDate, printMode, student, durationYears = '3 Years', totalSems = 9, foundationWindow }) => (
-  <div className="print-page bg-white p-8 text-[12px] text-slate-950 leading-relaxed max-w-[210mm] mx-auto">
-    <GisLetterhead settings={settings} subtitle="OFFER LETTER" />
+  CommonDocProps & {
+    student: DiplomaStudent;
+    durationYears?: string;
+    totalSems?: number;
+    foundationWindow?: string;
+    entrySemesterLabel?: string;
+  }
+> = ({
+  settings,
+  refNo,
+  issueDate,
+  printMode,
+  student,
+  durationYears,
+  totalSems,
+  foundationWindow,
+  entrySemesterLabel,
+}) => {
+  const matchedProg = DIPLOMA_PROGRAMMES_SEED.find(
+    (p) =>
+      p.shortCode.toUpperCase() === (student.programmeCode || '').toUpperCase() ||
+      p.mqaCode.toUpperCase() === (student.mqaCode || '').toUpperCase()
+  );
+  const resolvedTotalSems = totalSems ?? matchedProg?.semesters ?? 9;
+  const durationLabel = formatDiplomaDurationLabel(resolvedTotalSems, durationYears);
+  const displayStudentName = toSmartTitleCase(student.fullName);
+  const displayProgrammeTitle = toSmartTitleCase(student.programmeName);
+  const displaySignatoryName = toSmartTitleCase(settings.signatories.registrar);
+  const addressLines = splitAddressLines(student.homeAddress);
+  const formattedMqa = (student.mqaCode || '').trim()
+    ? student.mqaCode.trim().startsWith('(')
+      ? student.mqaCode.trim()
+      : `(${student.mqaCode.trim()})`
+    : '-';
+  const showSign = printMode === 'SIGN_AND_STAMP' || printMode === 'SIGN_ONLY';
+  const showStamp = printMode === 'SIGN_AND_STAMP';
+  const displayInstitution = toSmartTitleCase(settings.institutionName) || 'Global Institute of Studies';
+  const footerAddress = settings.campusAddress
+    ? `${displayInstitution}, ${settings.campusAddress}, MALAYSIA`
+    : `${displayInstitution}, Complex 1, 7465-7470, Jalan BBN 1/1A, Putra Point 1, 71800 Nilai, Negeri Sembilan, MALAYSIA`;
+  const footerTel = formatFooterTel(settings.tel);
+  const displayEntrySemester = (entrySemesterLabel || '').trim() || student.intakeSession || '-';
 
-    <div className="flex justify-between text-[11px] font-mono mb-4">
-      <div>Our Ref: <span className="font-bold">{refNo}</span></div>
-      <div>Date: <span className="font-bold">{formatDateReadable(issueDate)}</span></div>
-    </div>
+  return (
+    <div
+      className="print-page bg-white text-[#000000] max-w-[210mm] min-h-[297mm] print:min-h-[274mm] mx-auto px-[22.5mm] print:px-[10.5mm] pt-[4mm] print:pt-0 pb-[9mm] print:pb-[1mm] flex flex-col leading-[1.3]"
+      style={{ fontFamily: "'Arial Narrow', 'Archivo Narrow', Arial, sans-serif", fontSize: '11pt' }}
+    >
+      {/* Top-right official GIS logo */}
+      <div className="flex justify-end -mr-[4mm] print:mr-0">
+        <img
+          src="/assets/gis-logo.png"
+          alt="Global Institute of Studies"
+          className="w-[41mm] h-auto object-contain select-none"
+        />
+      </div>
 
-    <div className="mb-4">
-      <div className="font-bold uppercase">{student.fullName}</div>
-      <div className="font-mono">IC / Passport No: {student.nricOrPassport}</div>
-      <div className="max-w-md">{student.homeAddress}</div>
-    </div>
+      {/* Reference, Date, Recipient & Address */}
+      <div className="mt-[1mm] space-y-[4.5mm] text-[11pt] leading-[1.28]">
+        <div>Rujukan: {refNo}</div>
 
-    <p className="mb-3">Dear {student.fullName},</p>
+        <div className="font-bold">{formatEnglishMonthDayYear(issueDate)}</div>
 
-    <div className="font-bold uppercase underline mb-3">
-      OFFER OF ADMISSION TO {student.programmeName} ({student.mqaCode})
-    </div>
+        <div>
+          <div className="font-bold">{displayStudentName}</div>
+          <div>NRIC {student.nricOrPassport}</div>
+        </div>
 
-    <p className="mb-3 text-justify">
-      Congratulations! We are pleased to inform you that Global Institute of Studies (GIS) has accepted your application to pursue the following accredited Diploma programme at our Bandar Baru Nilai campus:
-    </p>
-
-    <table className="w-full border border-slate-400 border-collapse mb-4 text-[11.5px]">
-      <tbody>
-        <tr>
-          <td className="border border-slate-400 px-3 py-1.5 font-semibold w-48 bg-slate-50">Programme</td>
-          <td className="border border-slate-400 px-3 py-1.5 font-bold">{student.programmeName} ({student.programmeCode})</td>
-        </tr>
-        <tr>
-          <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">MQA Accreditation Code</td>
-          <td className="border border-slate-400 px-3 py-1.5 font-mono">{student.mqaCode}</td>
-        </tr>
-        <tr>
-          <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Duration &amp; Mode of Study</td>
-          <td className="border border-slate-400 px-3 py-1.5">{durationYears} ({totalSems} Semesters) · Full Time</td>
-        </tr>
-        <tr>
-          <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Intake / Entry Semester</td>
-          <td className="border border-slate-400 px-3 py-1.5">{student.intakeSession} (Part {student.currentPart})</td>
-        </tr>
-        <tr>
-          <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Commencement Date</td>
-          <td className="border border-slate-400 px-3 py-1.5 font-semibold">{formatDateReadable(student.dateStart)}</td>
-        </tr>
-        {foundationWindow && (
-          <tr>
-            <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Foundation / Orientation</td>
-            <td className="border border-slate-400 px-3 py-1.5">{foundationWindow}</td>
-          </tr>
+        {addressLines.length > 0 && (
+          <div className="leading-[1.24]">
+            {addressLines.map((line, idx) => (
+              <div key={`${line}_${idx}`}>{line}</div>
+            ))}
+          </div>
         )}
-      </tbody>
-    </table>
+      </div>
 
-    <div className="mb-4">
-      <div className="font-semibold mb-1">Acceptance &amp; Return Document Checklist:</div>
-      <ol className="list-decimal ml-5 space-y-1 text-[11.5px]">
-        <li>Completed and signed <strong>Admission Acceptance Form</strong>.</li>
-        <li>Completed <strong>Students Oath Document (Aku Janji Pelajar &amp; Penjamin)</strong> and Statutory Declaration.</li>
-        <li>Certified true copies of NRIC (Applicant &amp; Parent/Guardian) and SPM Result Slip.</li>
-        <li>Registration fee payment receipt to <strong>{settings.bankName} — {settings.bankAccountNo} ({settings.bankAccountHolder})</strong>.</li>
-      </ol>
+      {/* Script headline */}
+      <div
+        className="text-right text-[36pt] leading-[1.1] text-[#000000] mt-[3mm] mb-[8mm] pr-[1mm] select-none"
+        style={{ fontFamily: "'Mistral', 'Caveat Brush', cursive", fontWeight: 400 }}
+      >
+        Congratulation
+      </div>
+
+      {/* Subject */}
+      <div className="text-center text-[11pt] leading-[1.3] underline underline-offset-2 mb-[5mm]">
+        Full Time Diploma Program
+      </div>
+
+      {/* Intro */}
+      <p className="text-[11pt] leading-[1.28] mb-[5mm]">
+        We are hereby offering your good self to enrol in our accredited Diploma Program at our campus in Bandar Baru Nilai, Negeri Sembilan.
+      </p>
+
+      {/* Borderless 3-column programme details matching reference PDF */}
+      <div className="pl-[17.5mm] mb-[7mm] grid grid-cols-[43mm_5mm_1fr] gap-y-[1.3mm] text-[11pt] leading-[1.28]">
+        <div>Program title</div>
+        <div>:</div>
+        <div className="font-bold">{displayProgrammeTitle}</div>
+
+        <div>Malaysian Qualifications Agency</div>
+        <div>:</div>
+        <div className="font-bold">{formattedMqa}</div>
+
+        <div className="col-span-3 h-[3.2mm]" aria-hidden="true" />
+
+        <div>Program duration</div>
+        <div>:</div>
+        <div>{durationLabel}</div>
+
+        <div>Mode of studies</div>
+        <div>:</div>
+        <div>Full time</div>
+
+        <div>Starting date of the program</div>
+        <div>:</div>
+        <div className="font-bold">{formatEnglishMonthDayYear(student.dateStart)}</div>
+
+        {foundationWindow && foundationWindow.trim() && (
+          <>
+            <div>Foundation program</div>
+            <div>:</div>
+            <div>{foundationWindow.trim()}</div>
+          </>
+        )}
+
+        <div>Entry semester</div>
+        <div>:</div>
+        <div>{displayEntrySemester}</div>
+      </div>
+
+      {/* Return Documents */}
+      <div className="text-[11pt] leading-[1.28] mb-[5mm]">
+        <div>Following which, you are required to complete and return the followings back to us:</div>
+        <ol className="list-decimal pl-[11mm] mt-[0.5mm] space-y-[0.5mm]">
+          <li>
+            <span className="font-bold">Admission Acceptance Form</span> (Borang Jawapan Penerimaan Tawaran) together with
+          </li>
+          <li>
+            <span className="font-bold">Students Oath Document</span> (Dokumen Aku Janji Pelajar)
+          </li>
+        </ol>
+      </div>
+
+      {/* Contact Paragraph */}
+      <p className="text-[11pt] leading-[1.28] mb-[6mm]">
+        We look forward to welcoming your good self at our campus soon and should you have further enquiries, please do not hesitate to contact us at tel:{' '}
+        <span className="font-bold">{settings.tel}</span> or email to{' '}
+        <span className="font-bold">{settings.email}</span>.
+      </p>
+
+      {/* Signatory Block */}
+      <div className="text-[11pt] leading-[1.28]">
+        <div>On behalf of,</div>
+        <div className="font-bold">{displayInstitution}</div>
+
+        <div className="h-[22mm] flex items-center gap-5 my-[1mm]">
+          {showSign && (
+            settings.assets.registrarSignUrl ? (
+              <img
+                src={settings.assets.registrarSignUrl}
+                alt={displaySignatoryName}
+                className="h-[16mm] object-contain"
+              />
+            ) : (
+              <div className="text-[17pt] italic font-serif text-[#000000] tracking-wide">
+                {displaySignatoryName.split(' ').slice(0, 2).join(' ')}
+              </div>
+            )
+          )}
+          {showStamp && (
+            settings.assets.roundStampUrl ? (
+              <img
+                src={settings.assets.roundStampUrl}
+                alt="Official GIS Stamp"
+                className="w-[20mm] h-[20mm] object-contain opacity-90"
+              />
+            ) : (
+              <GisRoundStampSvg regNo={settings.registrationNo} />
+            )
+          )}
+        </div>
+
+        <div className="font-bold">{displaySignatoryName}</div>
+        <div>Registrar, Admission and Records</div>
+      </div>
+
+      {/* Single-line centered footer at bottom of A4 */}
+      <div className="mt-auto pt-[8mm] text-center text-[9pt] leading-[1.25] text-[#3a3a3a]">
+        {footerAddress}
+        {footerTel ? `  tel: ${footerTel}` : ''}
+        {settings.email ? `  email: ${settings.email}` : ''}
+      </div>
     </div>
-
-    <p className="mb-6 text-justify">
-      We look forward to welcoming you to Global Institute of Studies. Please contact our Admission &amp; Records Unit at {settings.tel} should you require any clarification prior to registration day.
-    </p>
-
-    <div className="mt-6">
-      <div className="mb-1 text-[11px]">Yours sincerely,</div>
-      <SignatureStampBlock
-        settings={settings}
-        mode={printMode}
-        signatoryName={settings.signatories.registrar}
-        signatoryTitle="Registrar (Admission & Records)"
-        signatureAssetUrl={settings.assets.registrarSignUrl}
-      />
-    </div>
-
-    <GisFooterAddress settings={settings} />
-  </div>
-);
+  );
+};
 
 export const OfferLetterSkmDoc: React.FC<CommonDocProps & { trainee: SkmTrainee; kursusAsasi?: string }> = ({
   settings,
@@ -124,85 +276,165 @@ export const OfferLetterSkmDoc: React.FC<CommonDocProps & { trainee: SkmTrainee;
   kursusAsasi,
 }) => {
   const totalMonths = trainee.classroomMonths + trainee.liMonths;
+  const displayStudentName = toSmartTitleCase(trainee.fullName);
+  const displaySignatoryName = toSmartTitleCase(settings.signatories.pengurusPusatBertauliah);
+  const addressLines = splitAddressLines(trainee.homeAddress);
+  const startMonthYear = formatMalayMonthYear(trainee.dateStart);
+  const endMonthYear = formatMalayMonthYear(trainee.projectedDateEnd);
+  const showSign = printMode === 'SIGN_AND_STAMP' || printMode === 'SIGN_ONLY';
+  const showStamp = printMode === 'SIGN_AND_STAMP';
+  const displayInstitution = toSmartTitleCase(settings.institutionName) || 'Global Institute of Studies';
+  const footerAddress = settings.campusAddress
+    ? `${displayInstitution}, ${settings.campusAddress}, MALAYSIA`
+    : `${displayInstitution}, Complex 1, 7465-7470, Jalan BBN 1/1A, Putra Point 1, 71800 Nilai, Negeri Sembilan, MALAYSIA`;
+  const footerTel = formatFooterTel(settings.tel);
+
   return (
-    <div className="print-page bg-white p-8 text-[12px] text-slate-950 leading-relaxed max-w-[210mm] mx-auto">
-      <GisLetterhead settings={settings} subtitle="SURAT TAWARAN SKM" />
-
-      <div className="flex justify-between text-[11px] font-mono mb-4">
-        <div>Rujukan Kami: <span className="font-bold">{refNo}</span></div>
-        <div>Tarikh: <span className="font-bold">{formatDateReadable(issueDate, 'ms')}</span></div>
-      </div>
-
-      <div className="mb-4">
-        <div className="font-bold uppercase">{trainee.fullName}</div>
-        <div className="font-mono">No. Kad Pengenalan: {trainee.nricOrPassport}</div>
-        <div className="max-w-md">{trainee.homeAddress}</div>
-      </div>
-
-      <p className="mb-2">Tuan/Puan,</p>
-
-      <div className="font-bold uppercase underline mb-3">
-        TAWARAN KEMASUKAN PROGRAM SIJIL KEMAHIRAN MALAYSIA (SKM) — {trainee.programmeName}
-      </div>
-
-      <p className="mb-3 text-justify">
-        Sukacita dimaklumkan bahawa pihak Pusat Bertauliah <strong>{settings.institutionName} ({settings.registrationNo})</strong> menawarkan tempat kepada tuan/puan untuk mengikuti latihan kemahiran seperti maklumat di bawah:
-      </p>
-
-      <table className="w-full border border-slate-400 border-collapse mb-4 text-[11.5px]">
-        <tbody>
-          <tr>
-            <td className="border border-slate-400 px-3 py-1.5 font-semibold w-48 bg-slate-50">Nama Program</td>
-            <td className="border border-slate-400 px-3 py-1.5 font-bold">{trainee.programmeName}</td>
-          </tr>
-          <tr>
-            <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Kod NOSS / Tahap</td>
-            <td className="border border-slate-400 px-3 py-1.5 font-mono">{trainee.nossCode} · Tahap {trainee.tahap}</td>
-          </tr>
-          <tr>
-            <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Tempoh Latihan</td>
-            <td className="border border-slate-400 px-3 py-1.5 font-semibold">{totalMonths} bulan sepenuh masa ({trainee.classroomMonths} bln Teori/Amali + {trainee.liMonths} bln Latihan Industri)</td>
-          </tr>
-          <tr>
-            <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Tarikh Mula hingga Tamat</td>
-            <td className="border border-slate-400 px-3 py-1.5 font-mono">{formatDateReadable(trainee.dateStart, 'ms')} hingga {formatDateReadable(trainee.projectedDateEnd, 'ms')}</td>
-          </tr>
-          <tr>
-            <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Pengambilan / Batch</td>
-            <td className="border border-slate-400 px-3 py-1.5">{trainee.intakeYear} · {trainee.batchNumber}</td>
-          </tr>
-          {kursusAsasi && (
-            <tr>
-              <td className="border border-slate-400 px-3 py-1.5 font-semibold bg-slate-50">Kursus Asasi Peringkat Awal</td>
-              <td className="border border-slate-400 px-3 py-1.5">{kursusAsasi}</td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-
-      <div className="mb-4">
-        <div className="font-semibold mb-1">Senarai Semak Pengesahan Penerimaan Tawaran:</div>
-        <ol className="list-decimal ml-5 space-y-1 text-[11.5px]">
-          <li>Borang Pengesahan Penerimaan Tawaran yang lengkap ditandatangani.</li>
-          <li>Surat Aku Janji &amp; Akuan Berkanun (Pelatih dan Penjamin).</li>
-          <li>Salinan Kad Pengenalan Pelatih, Penjamin, serta Sijil Akademik / Berhenti Sekolah.</li>
-          <li>Bukti bayaran yuran pendaftaran ke akaun <strong>{settings.bankName} — {settings.bankAccountNo} ({settings.bankAccountHolder})</strong>.</li>
-        </ol>
-      </div>
-
-      <p className="mb-6">Sekian, terima kasih.</p>
-
-      <div className="mt-4">
-        <SignatureStampBlock
-          settings={settings}
-          mode={printMode}
-          signatoryName={settings.signatories.pengurusPusatBertauliah}
-          signatoryTitle="Pengurus Pusat Bertauliah (SKM)"
-          signatureAssetUrl={settings.assets.pengurusSkmSignUrl}
+    <div
+      className="print-page bg-white text-[#000000] max-w-[210mm] min-h-[297mm] print:min-h-[274mm] mx-auto px-[22.5mm] print:px-[10.5mm] pt-[4mm] print:pt-0 pb-[9mm] print:pb-[1mm] flex flex-col leading-[1.3]"
+      style={{ fontFamily: "'Arial Narrow', 'Archivo Narrow', Arial, sans-serif", fontSize: '11pt' }}
+    >
+      {/* Top-right official GIS logo */}
+      <div className="flex justify-end -mr-[4mm] print:mr-0">
+        <img
+          src="/assets/gis-logo.png"
+          alt="Global Institute of Studies"
+          className="w-[41mm] h-auto object-contain select-none"
         />
       </div>
 
-      <GisFooterAddress settings={settings} />
+      {/* Reference, Date, Recipient & Address */}
+      <div className="mt-[1mm] space-y-[4.5mm] text-[11pt] leading-[1.28]">
+        <div>Rujukan: {refNo}</div>
+
+        <div>{formatMalayHbDate(issueDate)}</div>
+
+        <div>
+          <div className="font-bold">{displayStudentName}</div>
+          <div>NRIC {trainee.nricOrPassport}</div>
+        </div>
+
+        {addressLines.length > 0 && (
+          <div className="leading-[1.24]">
+            {addressLines.map((line, idx) => (
+              <div key={`${line}_${idx}`}>{line}</div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Script headline */}
+      <div
+        className="text-right text-[36pt] leading-[1.15] text-[#000000] mt-[3mm] mb-[9mm] pr-[1mm] select-none"
+        style={{ fontFamily: "'Pacifico', cursive", fontWeight: 400 }}
+      >
+        Tahniah
+      </div>
+
+      {/* Subject */}
+      <div className="text-center text-[11pt] leading-[1.3] underline underline-offset-2 mb-[5mm]">
+        Tawaran Kemasukan Program SIJIL KEMAHIRAN MALAYSIA (SKM)
+      </div>
+
+      {/* Intro */}
+      <p className="text-[11pt] leading-[1.28] mb-[5mm]">
+        Sukacita dimaklumkan bahawa anda telah ditawarkan untuk mengikuti program pengajian dan latihan berikut di kampus kami, di Bandar Baru Nilai, Negeri Sembilan.
+      </p>
+
+      {/* Borderless 3-column programme details matching reference PDF */}
+      <div className="pl-[17.5mm] mb-[7mm] grid grid-cols-[41mm_5mm_1fr] gap-y-[1.3mm] text-[11pt] leading-[1.28]">
+        <div>Nama program</div>
+        <div>:</div>
+        <div className="font-bold">{trainee.programmeName}</div>
+
+        <div>Kod program</div>
+        <div>:</div>
+        <div className="font-bold">{trainee.nossCode}</div>
+
+        <div className="col-span-3 h-[3.2mm]" aria-hidden="true" />
+
+        <div>Tempoh dan mod pengajian</div>
+        <div>:</div>
+        <div>{totalMonths} bulan (sepenuh masa)</div>
+
+        <div>Mula dan tamat pengajian</div>
+        <div>:</div>
+        <div>
+          {startMonthYear} hingga {endMonthYear}
+        </div>
+
+        {kursusAsasi && kursusAsasi.trim() && (
+          <>
+            <div className="col-span-3 h-[3.2mm]" aria-hidden="true" />
+            <div>Kursus Asasi peringkat awal</div>
+            <div>:</div>
+            <div>{kursusAsasi.trim()}</div>
+          </>
+        )}
+      </div>
+
+      {/* Return Documents */}
+      <div className="text-[11pt] leading-[1.28] mb-[5mm]">
+        <div>Seterusnya, anda dikehendaki memulangkan:</div>
+        <ol className="list-decimal pl-[11mm] mt-[0.5mm] space-y-[0.5mm]">
+          <li>
+            <span className="font-bold">Borang Jawapan Penerimaan Tawaran</span> beserta
+          </li>
+          <li>
+            <span className="font-bold">Dokumen Aku Janji Pelajar</span>
+          </li>
+        </ol>
+      </div>
+
+      {/* Contact Paragraph */}
+      <p className="text-[11pt] leading-[1.28] mb-[13mm]">
+        Kami sentiasa mengalu-alukan kedatangan anda dan sekiranya anda mempunyai sebarang pertanyaan, sila hubungi kami di talian{' '}
+        <span className="font-bold">{settings.tel}</span> atau email ke{' '}
+        <span className="font-bold">{settings.email}</span>.
+      </p>
+
+      {/* Signatory Block */}
+      <div className="text-[11pt] leading-[1.28]">
+        <div>Bagi pihak,</div>
+        <div className="font-bold">{displayInstitution}</div>
+
+        <div className="h-[22mm] flex items-center gap-5 my-[1mm]">
+          {showSign && (
+            settings.assets.pengurusSkmSignUrl ? (
+              <img
+                src={settings.assets.pengurusSkmSignUrl}
+                alt={displaySignatoryName}
+                className="h-[16mm] object-contain"
+              />
+            ) : (
+              <div className="text-[17pt] italic font-serif text-[#000000] tracking-wide">
+                {displaySignatoryName.split(' ').slice(0, 2).join(' ')}
+              </div>
+            )
+          )}
+          {showStamp && (
+            settings.assets.roundStampUrl ? (
+              <img
+                src={settings.assets.roundStampUrl}
+                alt="Official GIS Stamp"
+                className="w-[20mm] h-[20mm] object-contain opacity-90"
+              />
+            ) : (
+              <GisRoundStampSvg regNo={settings.registrationNo} />
+            )
+          )}
+        </div>
+
+        <div className="font-bold">{displaySignatoryName}</div>
+        <div>Pengurus Pusat Bertauliah</div>
+      </div>
+
+      {/* Single-line centered footer at bottom of A4 */}
+      <div className="mt-auto pt-[8mm] text-center text-[9pt] leading-[1.25] text-[#3a3a3a]">
+        {footerAddress}
+        {footerTel ? `  tel: ${footerTel}` : ''}
+        {settings.email ? `  email: ${settings.email}` : ''}
+      </div>
     </div>
   );
 };

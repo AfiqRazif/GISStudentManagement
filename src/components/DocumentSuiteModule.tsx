@@ -101,6 +101,9 @@ export const DocumentSuiteModule: React.FC<DocumentSuiteModuleProps> = ({
   const [entrySlipLayout, setEntrySlipLayout] = useState<'TWO_PER_PAGE' | 'SINGLE_PAGE'>('TWO_PER_PAGE');
   const [batchIds, setBatchIds] = useState<string[]>([]);
   const [verificationVariant, setVerificationVariant] = useState<VerificationTemplateVariant>('DIP_GENERAL');
+  const [skmKursusAsasi, setSkmKursusAsasi] = useState<string>('');
+  const [dipFoundationWindow, setDipFoundationWindow] = useState<string>('');
+  const [dipEntrySemester, setDipEntrySemester] = useState<string>('');
 
   // Quit form editable state
   const [quitForm, setQuitForm] = useState<QuitInfo>({
@@ -350,6 +353,44 @@ export const DocumentSuiteModule: React.FC<DocumentSuiteModuleProps> = ({
             <input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono" />
           </div>
 
+          {template === 'OFFER_LETTER_DIPLOMA' && (
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <label className="block font-medium text-slate-700 mb-1">Foundation Program (Optional)</label>
+                <input
+                  type="text"
+                  value={dipFoundationWindow}
+                  onChange={(e) => setDipFoundationWindow(e.target.value)}
+                  placeholder="e.g. May 2026 – July 2026"
+                  className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                />
+              </div>
+              <div className="flex-1">
+                <label className="block font-medium text-slate-700 mb-1">Entry Semester (Optional)</label>
+                <input
+                  type="text"
+                  value={dipEntrySemester}
+                  onChange={(e) => setDipEntrySemester(e.target.value)}
+                  placeholder="e.g. August 2026 intake, 2nd session"
+                  className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                />
+              </div>
+            </div>
+          )}
+
+          {template === 'OFFER_LETTER_SKM' && (
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Kursus Asasi (Optional)</label>
+              <input
+                type="text"
+                value={skmKursusAsasi}
+                onChange={(e) => setSkmKursusAsasi(e.target.value)}
+                placeholder="e.g. Oktober hingga November, 2026"
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+              />
+            </div>
+          )}
+
           {template === 'AKUAN_BERKANUN_CASH' && (
             <div className="flex items-end gap-2">
               <div className="flex-1">
@@ -470,10 +511,25 @@ export const DocumentSuiteModule: React.FC<DocumentSuiteModuleProps> = ({
       {/* Print Canvas Preview */}
       <div className="print-container bg-slate-200/70 p-4 sm:p-6 rounded-lg border border-slate-300 overflow-x-auto">
         {template === 'OFFER_LETTER_DIPLOMA' && activeDiploma && (
-          <OfferLetterDiplomaDoc settings={settings} refNo={refNo} issueDate={issueDate} printMode={printMode} student={activeDiploma} />
+          <OfferLetterDiplomaDoc
+            settings={settings}
+            refNo={refNo}
+            issueDate={issueDate}
+            printMode={printMode}
+            student={activeDiploma}
+            foundationWindow={dipFoundationWindow}
+            entrySemesterLabel={dipEntrySemester}
+          />
         )}
         {template === 'OFFER_LETTER_SKM' && activeSkm && (
-          <OfferLetterSkmDoc settings={settings} refNo={refNo} issueDate={issueDate} printMode={printMode} trainee={activeSkm} />
+          <OfferLetterSkmDoc
+            settings={settings}
+            refNo={refNo}
+            issueDate={issueDate}
+            printMode={printMode}
+            trainee={activeSkm}
+            kursusAsasi={skmKursusAsasi}
+          />
         )}
         {template === 'AKUAN_BERKANUN_CASH' && (
           <AkuanBerkanunCashDoc

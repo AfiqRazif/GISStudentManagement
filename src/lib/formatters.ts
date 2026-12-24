@@ -179,6 +179,76 @@ export function formatDateReadable(dateStr: string, locale: 'en' | 'ms' = 'en'):
   });
 }
 
+const MALAY_MONTHS = [
+  'Januari',
+  'Februari',
+  'Mac',
+  'April',
+  'Mei',
+  'Jun',
+  'Julai',
+  'Ogos',
+  'September',
+  'Oktober',
+  'November',
+  'Disember',
+];
+
+export function formatMalayHbDate(dateStr: string): string {
+  if (!dateStr) return '-';
+  const parsed = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return dateStr;
+  const day = parsed.getDate();
+  const month = MALAY_MONTHS[parsed.getMonth()] || '';
+  const year = parsed.getFullYear();
+  return `${day}hb ${month}, ${year}`;
+}
+
+export function formatMalayMonthYear(dateStr: string): string {
+  if (!dateStr) return '-';
+  const parsed = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return dateStr;
+  const month = MALAY_MONTHS[parsed.getMonth()] || '';
+  const year = parsed.getFullYear();
+  return `${month} ${year}`;
+}
+
+const ENGLISH_MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+export function formatEnglishMonthDayYear(dateStr: string): string {
+  if (!dateStr) return '-';
+  const parsed = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return dateStr;
+  const month = ENGLISH_MONTHS[parsed.getMonth()] || '';
+  const day = String(parsed.getDate()).padStart(2, '0');
+  const year = parsed.getFullYear();
+  return `${month} ${day}, ${year}`;
+}
+
+export function toSmartTitleCase(value: string): string {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return '';
+  if (trimmed !== trimmed.toUpperCase() || !/[A-Z]/.test(trimmed)) {
+    return trimmed;
+  }
+  return trimmed
+    .toLowerCase()
+    .replace(/\b([a-z])/g, (ch) => ch.toUpperCase());
+}
+
 export function splitTuitionSchedule(
   totalAmount: number,
   installments: number
