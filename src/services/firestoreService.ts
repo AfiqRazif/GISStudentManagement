@@ -661,6 +661,10 @@ function diagnoseSkmTraineeRuleViolations(
   return issues;
 }
 
+function buildDebugPayloadReadout(payload: Record<string, unknown>): string {
+  return `[Debug payload: uid=${auth.currentUser?.uid}, emailVerified=${auth.currentUser?.emailVerified}, createdBy=${String(payload.createdBy)}, intakeYear=${String(payload.intakeYear)}(${typeof payload.intakeYear}), classroomMonths=${String(payload.classroomMonths)}(${typeof payload.classroomMonths}), liMonths=${String(payload.liMonths)}(${typeof payload.liMonths}), gender=${String(payload.gender)}, okuStatus=${String(payload.okuStatus)}, ptpkStatus=${String(payload.ptpkStatus)}, trainingStatus=${String(payload.trainingStatus)}, keys=${Object.keys(payload).sort().join('|')}]`;
+}
+
 export async function upsertDiplomaStudent(
   student: Omit<DiplomaStudent, 'createdAt' | 'updatedAt'>,
   isNew: boolean
@@ -687,16 +691,21 @@ export async function upsertDiplomaStudent(
   } catch (error) {
     let enrichedError: unknown = error;
     if (isPermissionDeniedError(error)) {
+      const fullPayload = { ...payload, subjects };
       const issues = diagnoseDiplomaStudentRuleViolations(
-        { ...payload, subjects },
+        fullPayload,
         student.id,
         isNew,
         auth.currentUser?.uid
       );
+      const baseMsg = error instanceof Error ? error.message : String(error);
+      const debugPayload = buildDebugPayloadReadout(fullPayload);
+      const parts = [baseMsg];
       if (issues.length > 0) {
-        const baseMsg = error instanceof Error ? error.message : String(error);
-        enrichedError = new Error(`${baseMsg} ${issues.join(' ')}`);
+        parts.push(issues.join(' '));
       }
+      parts.push(debugPayload);
+      enrichedError = new Error(parts.join(' '));
     }
     handleFirestoreError(enrichedError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
@@ -804,16 +813,21 @@ export async function upsertSkmTrainee(
   } catch (error) {
     let enrichedError: unknown = error;
     if (isPermissionDeniedError(error)) {
+      const fullPayload = { ...payload, competencies };
       const issues = diagnoseSkmTraineeRuleViolations(
-        { ...payload, competencies },
+        fullPayload,
         trainee.id,
         isNew,
         auth.currentUser?.uid
       );
+      const baseMsg = error instanceof Error ? error.message : String(error);
+      const debugPayload = buildDebugPayloadReadout(fullPayload);
+      const parts = [baseMsg];
       if (issues.length > 0) {
-        const baseMsg = error instanceof Error ? error.message : String(error);
-        enrichedError = new Error(`${baseMsg} ${issues.join(' ')}`);
+        parts.push(issues.join(' '));
       }
+      parts.push(debugPayload);
+      enrichedError = new Error(parts.join(' '));
     }
     handleFirestoreError(enrichedError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
   }
